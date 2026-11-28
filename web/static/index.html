@@ -225,6 +225,35 @@
     <!-- Counting a branch. Like receiving, a view rather than a
          dialog: a shelf has a hundred lines on it and the work
          takes a morning, with the page open the whole time. -->
+    <!-- Some things take two people. The queue is readable by
+         everybody on purpose: a queue only its approvers can see is
+         one where the person who raised the request cannot tell
+         whether it is still waiting, so they raise it again. -->
+    <section class="view" id="v-approvals">
+      <div class="wrap">
+        <div class="section">
+          <div class="section-head">
+            <h2>Waiting on somebody</h2>
+            <p>A few actions are held until a second person releases
+               them. Whoever raised one cannot be the one who lets it
+               through &mdash; that is the whole point, and the
+               database enforces it rather than this screen.</p>
+          </div>
+          <div id="ap-queue" class="ap-queue"></div>
+        </div>
+
+        <div class="section">
+          <div class="section-head">
+            <h2>What waits, and above what</h2>
+            <p>Set an amount and anything above it is held. Zero holds
+               everything of that kind. Leave one blank to switch it
+               off without losing the number you agreed.</p>
+          </div>
+          <div id="ap-rules" class="ap-rules"></div>
+        </div>
+      </div>
+    </section>
+
     <section class="view" id="v-stocktake">
       <div class="wrap">
         <div class="section">

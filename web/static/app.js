@@ -235,6 +235,8 @@ const ICON = {
   money: 'M8 2v12M5 4.5h4.5a1.75 1.75 0 010 3.5h-3a1.75 1.75 0 000 3.5H11',
   sell: 'M2.5 2.5h3l1 2h7l-1.5 5h-6zM5 13h.01M11 13h.01',
   books: 'M3 2.5h4.5V13H3zM8.5 2.5H13V13H8.5zM3 7.5h4.5M8.5 7.5H13',
+  /* Two people: a tick inside a circle one person cannot close. */
+  approvals: 'M8 1.5a6.5 6.5 0 106.5 6.5M5 8l2.5 2.5L14 4',
   customers: 'M6 7a2 2 0 100-4 2 2 0 000 4zM2.5 13c0-2 1.6-3.5 3.5-3.5'
     + 'S9.5 11 9.5 13M11 6.5a1.5 1.5 0 100-3M11.5 13c0-1.3-.4-2.4-1-3',
   people: 'M6 7a2 2 0 100-4 2 2 0 000 4zM2.5 13c0-2 1.6-3.5 3.5-3.5'
@@ -254,8 +256,12 @@ const VIEWS = [
   { id: 'home',      label: 'Home' },
   { id: 'today',     label: 'Today' },
   { sep: true },
+  /* The day's work. Not modules -- a shift's work rather than a
+     subject -- and grouped as such in platform.js's rail too. */
   { id: 'receiving', label: 'Receiving' },
   { id: 'stocktake', label: 'Stocktake' },
+  { id: 'approvals', label: 'Waiting' },
+  { sep: true },
   /* Who is in the business and what they can open. Built by
      platform.js rather than from markup in the page, which is why
      it is routed below rather than being a section in index.html.
@@ -342,6 +348,7 @@ function go(view) {
   if (view === 'import') renderModel();
   if (view === 'receiving') wireReceiving();
   if (view === 'stocktake') wireStocktake();
+  if (view === 'approvals') wireApprovals();
   if (view === 'people' && window.LANDED_PLATFORM) {
     window.LANDED_PLATFORM.renderPeople();
   }
@@ -1598,12 +1605,38 @@ function palette() {
    in the palette that opened a blank panel. */
 const MOVED_TO_MODULE = {
   cash: 'cash',
-  owed: 'owed',
+  /* The screen called "owed" became the module called "money", not a
+     module called "owed" -- which does not exist. So the redirect
+     sent an old bookmark to #m/owed, the router found no such module,
+     and dropped it on Today without a word. Somebody following their
+     own "who owes us money" link got the morning list and no reason
+     to think they were in the wrong place. */
+  owed: 'money',
   equipment: 'equipment',
   stock: 'stock',
   items: 'stock',
   shipments: 'freight',
 };
+
+/* An address that goes nowhere.
+
+   This used to be a silent go('today'): a mistyped or retired link
+   showed the morning list with nothing to say it was not the thing
+   asked for. Saying so costs one line and saves somebody deciding
+   from the wrong screen. */
+function lost(path) {
+  go('today');
+  const host = document.querySelector('#v-today .wrap');
+  if (!host) return;
+  const old = host.querySelector('.went-nowhere');
+  if (old) old.remove();
+  const note = el('div', 'went-nowhere');
+  note.append(el('strong', '', 'That address no longer exists.'));
+  note.append(el('span', '', ` There is nothing at \u201c${path}\u201d, `
+    + 'so this is Today instead. The rail on the left has every '
+    + 'screen.'));
+  host.prepend(note);
+}
 
 function renderAll() {
   renderToday();
@@ -1842,10 +1875,11 @@ async function boot() {
     if (path.startsWith('m/') && listed) {
       const mod = listed.modules.find((m) => m.id === path.slice(2));
       if (mod) { window.LANDED_PLATFORM.open(mod, { view }); return; }
-      go('today');
+      lost(path);
       return;
     }
-    go(VIEWS.some((v) => v.id === path) ? path : 'today');
+    if (VIEWS.some((v) => v.id === path)) { go(path); return; }
+    lost(path);
   };
 
   addEventListener('hashchange', route);
@@ -3377,4 +3411,226 @@ async function openRecord(kind, row) {
         ? 'No invoices and no payments against them.'
         : 'No orders and no shipments against them.'));
   }
+}
+
+/* ------------------------------------------------------ two people
+   A held action and the rule that held it.
+
+   The queue shows what is waiting first and what has been decided
+   below it, because the question a person opens this screen with is
+   almost always "is there anything for me". A request the reader
+   cannot decide still appears, with no buttons and a line saying who
+   it needs -- hiding it would leave the maker unable to tell whether
+   it was still waiting, so they would raise it again. */
+
+let approvalsWired = false;
+
+function wireApprovals() {
+  if (!$('ap-queue')) return;
+  if (!approvalsWired) {
+    approvalsWired = true;
+    $('ap-queue').addEventListener('click', (e) => {
+      const b = e.target.closest('button[data-act]');
+      if (b) decideApproval(b.dataset.id, b.dataset.act, b);
+    });
+  }
+  loadApprovals();
+}
+
+async function loadApprovals() {
+  const queue = $('ap-queue');
+  const rules = $('ap-rules');
+  if (!queue) return;
+  queue.textContent = '';
+  queue.append(el('p', 'loading', 'Reading…'));
+  let d;
+  try {
+    d = await askCount('/api/approvals');
+  } catch (e) {
+    queue.textContent = '';
+    queue.append(empty('The queue could not be read', e.message));
+    return;
+  }
+  drawQueue(queue, d.rows || []);
+  if (rules) drawApprovalRules(rules, d);
+  railCount('approvals', d.waiting || 0);
+}
+
+function drawQueue(host, rows) {
+  host.textContent = '';
+  const open = rows.filter((r) => r.state === 'waiting');
+  const done = rows.filter((r) => r.state !== 'waiting');
+
+  if (!open.length) {
+    host.append(empty('Nothing is waiting',
+      'When an action above one of the amounts below is recorded, it '
+      + 'is held here until a second person releases it.'));
+  }
+  open.forEach((r) => host.append(approvalCard(r)));
+
+  if (done.length) {
+    const h = el('h3', 'ap-past-head', 'Decided');
+    host.append(h);
+    done.forEach((r) => host.append(approvalCard(r)));
+  }
+}
+
+function approvalCard(r) {
+  const card = el('div', `ap-card ap-${r.state}`);
+  const top = el('div', 'ap-top');
+  top.append(el('p', 'ap-summary', r.summary));
+  if (r.amount !== null && r.amount !== undefined) {
+    const cur = (S.data && S.data.currency) || 'PKR';
+    top.append(el('p', 'ap-amount', `${cur} ${qty(r.amount)}`));
+  }
+  card.append(top);
+
+  const by = el('p', 'ap-by');
+  by.append(el('span', '', `Asked by ${r.requested_by_email} on `
+    + (r.requested_at || '').slice(0, 10)));
+  card.append(by);
+
+  if (r.state === 'waiting') {
+    if (r.yours_to_decide) {
+      const acts = el('div', 'ap-acts');
+      const yes = el('button', 'btn primary', 'Release it');
+      yes.type = 'button';
+      yes.dataset.act = 'approve';
+      yes.dataset.id = r.id;
+      const no = el('button', 'btn', 'Turn it down');
+      no.type = 'button';
+      no.dataset.act = 'decline';
+      no.dataset.id = r.id;
+      acts.append(yes);
+      acts.append(no);
+      card.append(acts);
+    } else {
+      /* Either it is yours, or your role does not decide. Said
+         plainly rather than shown as a button that fails. */
+      const mine = el('div', 'ap-acts');
+      const note = el('p', 'ap-note',
+        'This needs somebody else — an owner, a manager or an '
+        + 'accountant who did not ask for it.');
+      mine.append(note);
+      const back = el('button', 'btn', 'Withdraw it');
+      back.type = 'button';
+      back.dataset.act = 'withdraw';
+      back.dataset.id = r.id;
+      mine.append(back);
+      card.append(mine);
+    }
+    if (r.outcome) {
+      card.append(el('p', 'ap-failed', r.outcome));
+    }
+  } else {
+    const was = el('p', 'ap-decided');
+    const verb = { approved: 'Released', declined: 'Turned down',
+      withdrawn: 'Withdrawn' }[r.state] || r.state;
+    const on = (r.decided_at || '').slice(0, 10);
+    was.textContent = r.decided_by_email
+      ? `${verb} by ${r.decided_by_email} on ${on}`
+      : `${verb} on ${on}`;
+    card.append(was);
+    if (r.why) card.append(el('p', 'ap-why', `“${r.why}”`));
+  }
+  return card;
+}
+
+async function decideApproval(id, act, button) {
+  let why = '';
+  if (act === 'decline') {
+    /* A refusal with no reason is one the maker raises again
+       unchanged, so the server insists on one and so does this. */
+    why = (window.prompt('Why are you turning it down?') || '').trim();
+    if (!why) return;
+  }
+  button.disabled = true;
+  const was = button.textContent;
+  button.textContent = 'Working…';
+  try {
+    await askCount(`/api/approval/${id}/${act}`, { why });
+  } catch (e) {
+    button.disabled = false;
+    button.textContent = was;
+    const card = button.closest('.ap-card');
+    if (card) {
+      const old = card.querySelector('.ap-failed');
+      if (old) old.remove();
+      card.append(el('p', 'ap-failed', e.message));
+    }
+    return;
+  }
+  loadApprovals();
+}
+
+function drawApprovalRules(host, d) {
+  host.textContent = '';
+  const set = new Map((d.rules || []).map((r) => [r.kind, r.over_amount]));
+  const t = el('table', 'recv-table');
+  const thead = el('thead');
+  const hr = el('tr');
+  ['Action', 'Held above', ''].forEach((h) => hr.append(el('th', '', h)));
+  thead.append(hr);
+  t.append(thead);
+  const body = el('tbody');
+  (d.holdable || []).forEach((k) => {
+    const tr = el('tr');
+    tr.append(el('td', '', k.says));
+    const cell = el('td');
+    const box = el('input');
+    box.type = 'number';
+    box.min = '0';
+    box.step = '1';
+    box.placeholder = 'off';
+    box.className = 'ap-amount-box';
+    const now = set.get(k.kind);
+    if (now !== undefined && now !== null) box.value = String(now);
+    box.setAttribute('aria-label', `Hold ${k.says} above`);
+    cell.append(box);
+    tr.append(cell);
+    const act = el('td');
+    const save = el('button', 'linkish', 'Save');
+    save.type = 'button';
+    save.addEventListener('click', async () => {
+      save.disabled = true;
+      const before = save.textContent;
+      save.textContent = 'Saving…';
+      const raw = box.value.trim();
+      try {
+        await askCount('/api/approval-rule', {
+          kind: k.kind,
+          over_amount: raw === '' ? null : Number(raw),
+        });
+        save.textContent = 'Saved';
+        setTimeout(() => { save.textContent = before; save.disabled = false; },
+          1200);
+      } catch (e) {
+        save.disabled = false;
+        save.textContent = before;
+        const row = save.closest('tr');
+        if (row) {
+          const old = row.querySelector('.ap-failed');
+          if (old) old.remove();
+          act.append(el('p', 'ap-failed', e.message));
+        }
+      }
+    });
+    act.append(save);
+    tr.append(act);
+    body.append(tr);
+  });
+  t.append(body);
+  host.append(t);
+}
+
+/* The rail's badge for one entry.
+   The rail is built from the server's module list, so an entry can
+   exist without its span -- which is how the other badge setter came
+   to throw inside boot(). Both guards are needed. */
+function railCount(view, n) {
+  const a = document.querySelector(`.rail a[data-view="${view}"]`);
+  if (!a) return;
+  const badge = a.querySelector('.count');
+  if (badge) badge.textContent = n > 0 ? String(n) : '';
+  a.dataset.alarm = n > 0 ? '1' : '0';
 }

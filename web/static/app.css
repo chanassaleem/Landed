@@ -3199,3 +3199,186 @@ td.unsure.can-edit:hover {
 }
 
 .change-where .dim { font-size: 12px; color: var(--text-3); }
+
+/* ------------------------------------------------------- two people
+   A held action, as a card rather than a table row.
+
+   A table was the first instinct and the wrong one: the useful part
+   of a held request is a sentence, and a sentence in a table cell
+   either wraps badly or gets truncated into uselessness. The reader
+   has to understand what they are releasing, so the sentence gets
+   the room.
+
+   Colour carries the state, from the four the product already uses:
+   waiting is --attention because it is this week's decision, turned
+   down is --urgent, released and withdrawn are quiet. No fifth hue
+   is introduced for this. */
+
+.ap-queue {
+  display: grid;
+  gap: 10px;
+}
+
+.ap-card {
+  border: 1px solid var(--rule);
+  border-left: 3px solid var(--rule);
+  border-radius: var(--r);
+  background: var(--surface);
+  padding: 12px 14px;
+}
+
+.ap-waiting {
+  border-left-color: var(--attention);
+  background: var(--attention-bg);
+}
+
+.ap-declined  { border-left-color: var(--urgent); }
+.ap-approved  { border-left-color: var(--transit); }
+.ap-withdrawn { border-left-color: var(--rule); }
+
+/* Quieter once decided: the queue's job is what is waiting, and the
+   history below it should not compete with it for attention. */
+.ap-approved,
+.ap-declined,
+.ap-withdrawn { background: var(--surface); }
+
+.ap-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.ap-summary {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--text);
+  /* The sentence is the thing being read, so it gets a measure
+     rather than the full width of a desktop window. */
+  max-width: 62ch;
+}
+
+.ap-amount {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  font-size: 14px;
+  white-space: nowrap;
+  color: var(--text);
+}
+
+.ap-by,
+.ap-decided,
+.ap-note {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+.ap-why {
+  margin: 6px 0 0;
+  font-size: 13px;
+  color: var(--text-2);
+  font-style: italic;
+  max-width: 62ch;
+}
+
+.ap-failed {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: var(--urgent);
+  max-width: 62ch;
+}
+
+.ap-acts {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+/* A button in a grid or flex row sizes to its track, not its text,
+   unless told otherwise. Bare `.primary` sets width: 100% for the
+   full-width bars on the forms, and a release button rendered as a
+   1,194px slab was exactly that rule reaching somewhere it was not
+   meant to. */
+.ap-acts .btn,
+.ap-acts .btn.primary { width: auto; }
+
+.ap-acts .ap-note {
+  margin: 0;
+  flex: 1 1 24ch;
+}
+
+.ap-past-head {
+  margin: 18px 0 2px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: .02em;
+  color: var(--text-3);
+}
+
+/* An amount box, not a field that fills the cell.
+   A table cell is a block, and a bare `input { width: 100% }`
+   somewhere up the sheet stretched a four-digit threshold into a
+   235px slab. The max-width wins over a percentage width without
+   having to find and out-specify whichever rule set it. */
+.ap-amount-box {
+  width: 11ch;
+  max-width: 11ch;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+@media (max-width: 620px) {
+  /* The amount drops under the sentence rather than squeezing it to
+     a word a line. */
+  .ap-top { display: block; }
+  .ap-amount { margin-top: 4px; }
+  .ap-summary { max-width: none; }
+  .ap-acts .btn,
+  .ap-acts .btn.primary { flex: 1 1 14ch; }
+
+  /* It stays 11ch. Narrowing it to 9ch for the phone clipped
+     "250000" to "25000" with the last digit under the border --
+     a threshold that reads as a tenth of itself is worse than a
+     box that takes a little more of the row. */
+  .ap-amount-box { width: 11ch; max-width: 11ch; }
+
+  /* The rules table stacks into one block per row on a phone, which
+     put Save on a line of its own, right-aligned, with a rule
+     between it and the box it saves. Keep the two together. */
+  .ap-rules table,
+  .ap-rules tbody,
+  .ap-rules tr { display: block; }
+  .ap-rules thead { display: none; }
+  .ap-rules tr {
+    display: grid;
+    grid-template-columns: 1fr auto auto;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 2px 8px 0;
+    border-bottom: 1px solid var(--rule-2);
+  }
+  .ap-rules td { display: block; border: 0; padding: 0; }
+  .ap-rules td:first-child { font-size: 13px; }
+}
+
+/* An address that goes nowhere, said rather than silently swallowed.
+   --attention, not --urgent: a stale bookmark is a mild surprise, not
+   a problem with the business. */
+.went-nowhere {
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--attention);
+  border-left-width: 3px;
+  border-radius: var(--r);
+  background: var(--attention-bg);
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text);
+  max-width: 68ch;
+}

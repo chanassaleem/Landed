@@ -126,7 +126,8 @@ def page(served):
 # Everything in the rail, plus the screens that are not modules.
 SCREENS = [
     "today", "home", "import", "settings", "receiving", "stocktake",
-    "m/stock", "m/buy", "m/freight", "m/cash", "m/owed", "m/equipment",
+    "approvals",
+    "m/stock", "m/buy", "m/freight", "m/cash", "m/money", "m/equipment",
     "m/quality", "m/people",
 ]
 
@@ -259,3 +260,89 @@ def test_an_unknown_shipment_is_named_rather_than_blanked(page):
     pg.locator("#recv-look").click()
     pg.wait_for_timeout(1400)
     assert "SHP-NOT-HERE" in pg.locator("#recv-body").inner_text()
+
+
+def test_every_screen_can_be_reached_by_clicking(page):
+    """A screen only the address bar can reach is a screen nobody has.
+
+    The rail is built from the server's module list, so anything that
+    is not a module was simply left out of it. Receiving and
+    Stocktake were built, tested, reachable by address, and absent
+    from the rail for a week -- the fallback rail in app.js listed
+    them, which is why it looked right in the one case nobody is in:
+    when the module list fails to load.
+
+    So this walks the rail rather than the code, and names what is
+    missing.
+    """
+    pg, base = page
+    pg.goto(base, wait_until="networkidle")
+    pg.wait_for_timeout(2500)
+    offered = set(pg.evaluate(
+        "[...document.querySelectorAll('.rail a')]"
+        ".map(a => a.dataset.view || ('m/' + a.dataset.module))"))
+    missing = [s for s in SCREENS if s not in offered]
+    assert not missing, (
+        f"reachable only by typing the address: {missing}")
+
+
+def test_clicking_a_rail_entry_opens_that_screen(page):
+    """Not merely that the link exists.
+
+    A rail entry whose handler calls a renderer directly, instead of
+    setting the address, looks identical here and breaks Back,
+    Forward and bookmarks -- which is the fault the router was
+    written to fix, and which the People entry had.
+    """
+    pg, base = page
+    for view in ("receiving", "stocktake", "approvals", "people"):
+        pg.goto(base, wait_until="networkidle")
+        pg.wait_for_timeout(1200)
+        pg.click(f'.rail a[data-view="{view}"]')
+        pg.wait_for_timeout(900)
+        assert pg.evaluate("location.hash") == f"#{view}", (
+            f"clicking {view} left the address at "
+            f"{pg.evaluate('location.hash')}")
+        on = pg.evaluate(
+            f"document.getElementById('v-{view}')"
+            f".classList.contains('on')")
+        assert on, f"clicking {view} did not show it"
+
+
+def test_a_retired_address_lands_on_the_screen_that_replaced_it(page):
+    """The screen called "owed" became the module called "money".
+
+    The redirect named a module called "owed", which does not exist,
+    so the router dropped an old bookmark on Today without a word --
+    somebody following their own "who owes us money" link got the
+    morning list and no reason to think they were in the wrong place.
+    """
+    pg, base = page
+    pg.goto(f"{base}/#owed", wait_until="networkidle")
+    pg.wait_for_timeout(1800)
+    assert pg.evaluate("location.hash") == "#m/money", (
+        f"ended at {pg.evaluate('location.hash')}")
+    assert pg.locator(".went-nowhere").count() == 0, (
+        "a working redirect should not apologise")
+
+
+def test_an_address_that_goes_nowhere_says_so(page):
+    """Rather than showing Today and letting somebody decide from
+    the wrong screen."""
+    pg, base = page
+    for bad in ("#m/nonsense", "#teleport"):
+        pg.goto(f"{base}/{bad}", wait_until="networkidle")
+        pg.wait_for_timeout(1500)
+        said = pg.locator(".went-nowhere")
+        assert said.count() == 1, f"{bad} was swallowed silently"
+        assert "no longer exists" in said.inner_text()
+
+
+def test_the_note_does_not_pile_up(page):
+    """Two bad addresses in a row should leave one note, not two."""
+    pg, base = page
+    pg.goto(f"{base}/#nope-one", wait_until="networkidle")
+    pg.wait_for_timeout(1200)
+    pg.goto(f"{base}/#nope-two", wait_until="networkidle")
+    pg.wait_for_timeout(1200)
+    assert pg.locator(".went-nowhere").count() == 1

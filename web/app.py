@@ -1076,9 +1076,36 @@ def _ops(claims: Claims):
     return database().as_user(claims.user_id)
 
 
+def _held(claims: Claims, hold) -> JSONResponse:
+    """An action held for a second person.
+
+    200, not an error: the request was accepted and written down.
+    Written here rather than inside the gate because the gate runs in
+    the transaction being rolled back -- see engine.approvals.Hold.
+    """
+    from engine.approvals import Waiting, record
+
+    try:
+        with _ops(claims) as conn:
+            held = record(conn, hold)
+    except Exception as exc:
+        return _op_error(exc)
+    return _op_error(Waiting(held, hold.summary))
+
+
 def _op_error(exc) -> JSONResponse:
+    from engine.approvals import Waiting
     from engine.operations import NotAllowed
 
+    if isinstance(exc, Waiting):
+        # Held for a second person. Not an error, and not a failure:
+        # 200, because the request was accepted and recorded. An
+        # endpoint reports this without having to remember to, because
+        # the gate raises rather than returns.
+        return JSONResponse({"ok": True, "waiting": True,
+                             "approval_id": exc.approval_id,
+                             "summary": exc.summary,
+                             "note": "Held for a second person."})
     if isinstance(exc, NotAllowed):
         return JSONResponse({"ok": False, "error": str(exc)}, 400)
     from engine.db.supabase import redact
@@ -1874,6 +1901,7 @@ def what_a_customer_owes(customer: str = "",
 async def take_a_payment(request: Request,
                          claims: Claims = Depends(require)) -> JSONResponse:
     """Money in, against the invoices it settles."""
+    from engine.approvals import Hold, gate
     from engine.operations import take_payment
 
     b = await request.json()
@@ -1892,6 +1920,7 @@ async def take_a_payment(request: Request,
         allocate = []
     try:
         with _ops(claims) as conn:
+            gate(conn, "payment", dict(b))
             out = take_payment(
                 conn, str(b.get("customer", "") or ""),
                 b.get("amount"),
@@ -1904,6 +1933,8 @@ async def take_a_payment(request: Request,
                 allocate=[x for x in allocate if isinstance(x, dict)],
                 client_ref=str(b.get("client_ref", "") or "")
                 .strip()[:200] or None)
+    except Hold as hold:
+        return _held(claims, hold)
     except Exception as exc:
         return _op_error(exc)
     return JSONResponse({"ok": True, **out})
@@ -2118,15 +2149,24 @@ async def raise_purchase_order(
 async def adjust_count(request: Request,
                        claims: Claims = Depends(require)) -> JSONResponse:
     """A stock take. Takes the count, not the difference."""
+    from engine.approvals import Hold, gate
     from engine.operations import adjust
 
     b = await request.json()
     try:
         with _ops(claims) as conn:
-            out = adjust(conn, str(b.get("sku", "")), str(b.get("branch", "")),
-                         b.get("counted"), note=str(b.get("note", "")),
-                         client_ref=str(b.get("client_ref", "") or "")
-                         .strip()[:200] or None)
+            asked = {"sku": str(b.get("sku", "")),
+                     "branch": str(b.get("branch", "")),
+                     "counted": b.get("counted"),
+                     "note": str(b.get("note", "")),
+                     "client_ref": str(b.get("client_ref", "") or "")
+                     .strip()[:200] or None}
+            gate(conn, "adjust", asked)
+            out = adjust(conn, asked["sku"], asked["branch"],
+                         asked["counted"], note=asked["note"],
+                         client_ref=asked["client_ref"])
+    except Hold as hold:
+        return _held(claims, hold)
     except Exception as exc:
         return _op_error(exc)
     return JSONResponse({"ok": True, **out})
@@ -3049,6 +3089,7 @@ def _one_of(*allowed):
 # name -> (table, {column: (label, cleaner, required)}, extra SQL bits)
 RECORDS: dict[str, dict] = {
     "item": {
+        "correctable": True,
         "table": "public.items",
         "cols": {
             "sku": ("Code", _txt, True),
@@ -3063,6 +3104,7 @@ RECORDS: dict[str, dict] = {
         "unique": "sku",
     },
     "location": {
+        "correctable": True,
         "table": "public.locations",
         "cols": {
             "code": ("Code", _upper, True),
@@ -3073,6 +3115,7 @@ RECORDS: dict[str, dict] = {
         "unique": "code",
     },
     "supplier": {
+        "correctable": True,
         "table": "public.suppliers",
         "cols": {
             "code": ("Code", _upper, True),
@@ -3084,6 +3127,7 @@ RECORDS: dict[str, dict] = {
         "unique": "code",
     },
     "customer": {
+        "correctable": True,
         "table": "public.customers",
         "cols": {
             "code": ("Code", _upper, True),
@@ -3104,6 +3148,7 @@ RECORDS: dict[str, dict] = {
     # cannot come through here, because a header and its lines have
     # to land together or not at all. See /api/order.
     "shipment": {
+        "correctable": True,
         "table": "public.shipments",
         "cols": {
             "reference": ("Reference", _upper, True),
@@ -3126,6 +3171,7 @@ RECORDS: dict[str, dict] = {
         "unique": "reference",
     },
     "shipment_cost": {
+        "correctable": True,
         "table": "public.shipment_costs",
         "cols": {
             "kind": ("Kind", _one_of("freight", "duty", "clearing",
@@ -3151,6 +3197,7 @@ RECORDS: dict[str, dict] = {
         "requires": ("shipment_id",),
     },
     "commitment": {
+        "correctable": True,
         "table": "public.commitments",
         "cols": {
             "label": ("A label", _txt, True),
@@ -3175,6 +3222,7 @@ RECORDS: dict[str, dict] = {
         "upsert": ("org_id, as_at, account_label", ("balance",)),
     },
     "employee": {
+        "correctable": True,
         "table": "public.employees",
         "cols": {
             "employee_no": ("Number", _txt, True),
@@ -3190,6 +3238,7 @@ RECORDS: dict[str, dict] = {
         "unique": "employee_no",
     },
     "opportunity": {
+        "correctable": True,
         "table": "public.opportunities",
         "cols": {
             "reference": ("Reference", _txt, True),
@@ -3228,6 +3277,56 @@ RECORDS: dict[str, dict] = {
 }
 
 
+def _record_refusal(exc, spec: dict, values: dict) -> JSONResponse:
+    """A database refusal, as a sentence naming the field.
+
+    A person filling in a form should never be shown a constraint
+    name, and a unique violation in particular has an obvious meaning
+    worth stating -- that code is already in use -- which
+    `items_org_id_sku_key` does not convey.
+    """
+    text = str(exc)
+    if "duplicate key" in text or "unique" in text.lower():
+        field = spec.get("unique")
+        shown = values.get(field) if field else None
+        return JSONResponse(
+            {"ok": False,
+             "problems": [f"{shown} is already in use." if shown
+                          else "That record already exists."]}, 409)
+    if "violates row-level security" in text:
+        return JSONResponse(
+            {"ok": False,
+             "problems": ["Your role cannot change this."]}, 403)
+    if "violates check constraint" in text:
+        return JSONResponse(
+            {"ok": False,
+             "problems": ["One of those values is not one this app "
+                          "allows."]}, 400)
+    return JSONResponse(
+        {"ok": False, "problems": ["That could not be saved."],
+         "detail": text[:200]}, 400)
+
+
+def _write_record(conn, spec: dict, values: dict):
+    """The insert at the end of a record save.
+
+    Lifted out of the handler so a record held for a second person is
+    written, on release, by the same code that would have written it
+    straight away. A replay that built its own insert would be a
+    second place for the upsert rules to drift.
+    """
+    cols = list(values)
+    marks = ", ".join(["%s"] * len(cols))
+    sql = (f"insert into {spec['table']} ({', '.join(cols)})"
+           f" values ({marks})")
+    if spec.get("upsert"):
+        target, updates = spec["upsert"]
+        sets = ", ".join(f"{c} = excluded.{c}" for c in updates)
+        sql += f" on conflict ({target}) do update set {sets}"
+    sql += " returning id"
+    return conn.execute(sql, tuple(values[c] for c in cols)).fetchone()
+
+
 @app.post("/api/record/{kind}")
 async def add_record(kind: str, request: Request,
                      claims: Claims = Depends(require)) -> JSONResponse:
@@ -3239,6 +3338,7 @@ async def add_record(kind: str, request: Request,
     that code is already in use -- which `items_org_id_sku_key` does
     not convey.
     """
+    from engine.approvals import Hold, gate
     from engine.db.supabase import NotConfigured, database
 
     spec = RECORDS.get(kind)
@@ -3305,44 +3405,292 @@ async def add_record(kind: str, request: Request,
             if spec.get("author"):
                 values[spec["author"]] = claims.user_id
 
-            cols = list(values)
-            marks = ", ".join(["%s"] * len(cols))
-            sql = (f"insert into {spec['table']} ({', '.join(cols)})"
-                   f" values ({marks})")
-            if spec.get("upsert"):
-                target, updates = spec["upsert"]
-                sets = ", ".join(f"{c} = excluded.{c}" for c in updates)
-                sql += f" on conflict ({target}) do update set {sets}"
-            sql += " returning id"
             try:
-                row = conn.execute(sql, tuple(values[c] for c in cols)
-                                   ).fetchone()
+                # A customer record that raises a credit limit may be
+                # held for a second person. The gate raises, so a
+                # handler cannot report a held action as done by
+                # forgetting to look at a flag.
+                if kind == "customer":
+                    gate(conn, "credit_limit",
+                         {"record": kind, "values": values,
+                          "code": values.get("code", "")})
+                row = _write_record(conn, spec, values)
+            except Hold as hold:
+                return _held(claims, hold)
             except Exception as exc:
-                text = str(exc)
-                if "duplicate key" in text or "unique" in text.lower():
-                    field = spec.get("unique")
-                    shown = values.get(field) if field else None
-                    return JSONResponse(
-                        {"ok": False,
-                         "problems": [f"{shown} is already in use."
-                                      if shown else
-                                      "That record already exists."]}, 409)
-                if "violates row-level security" in text:
-                    return JSONResponse(
-                        {"ok": False,
-                         "problems": ["Your role cannot add this."]}, 403)
-                if "violates check constraint" in text:
-                    return JSONResponse(
-                        {"ok": False,
-                         "problems": ["One of those values is not one "
-                                      "this app allows."]}, 400)
-                return JSONResponse(
-                    {"ok": False, "problems": ["That could not be saved."],
-                     "detail": text[:200]}, 400)
+                return _record_refusal(exc, spec, values)
     except NotConfigured:
         return JSONResponse({"error": "the database is not configured"}, 503)
 
     return JSONResponse({"ok": True, "id": str(row[0]), "kind": kind})
+
+
+# ------------------------------------------------------ two people
+#
+# A held action and the rule that held it. The queue is readable by
+# everybody in the business on purpose: a queue only its approvers can
+# see is one where the person who raised the request cannot tell
+# whether it is still waiting, so they raise it again.
+
+
+@app.get("/api/approvals")
+def held_actions(limit: int = 80,
+                 claims: Claims = Depends(require)) -> JSONResponse:
+    """What is waiting, what was decided, and who by."""
+    from engine.approvals import kinds
+
+    cap = max(1, min(int(limit or 80), 300))
+    try:
+        with _ops(claims) as conn:
+            rows = [
+                {"id": str(r[0]), "kind": r[1], "summary": r[2],
+                 "amount": None if r[3] is None else float(r[3]),
+                 "state": r[4], "requested_at": r[5].isoformat(),
+                 "requested_by_email": r[6],
+                 "decided_at": r[7].isoformat() if r[7] else None,
+                 "decided_by_email": r[8] or "", "why": r[9] or "",
+                 "outcome": r[10] or "", "yours_to_decide": bool(r[11])}
+                for r in conn.execute(
+                    "select id, kind, summary, amount, state,"
+                    " requested_at, requested_by_email, decided_at,"
+                    " decided_by_email, why, outcome, yours_to_decide"
+                    "  from public.approval_queue"
+                    " order by (state = 'waiting') desc,"
+                    "          requested_at desc limit %s",
+                    (cap,)).fetchall()]
+            rules = [
+                {"kind": r[0],
+                 "over_amount": None if r[1] is None else float(r[1])}
+                for r in conn.execute(
+                    "select kind, over_amount from public.approval_rules"
+                    " order by kind").fetchall()]
+    except Exception as exc:
+        return _op_error(exc)
+    return JSONResponse({"ok": True, "rows": rows, "rules": rules,
+                         "holdable": kinds(),
+                         "waiting": sum(1 for r in rows
+                                        if r["state"] == "waiting")})
+
+
+@app.post("/api/approval-rule")
+async def set_approval_rule(
+        request: Request,
+        claims: Claims = Depends(require)) -> JSONResponse:
+    """Put a kind of action behind a second person, above an amount."""
+    from engine.approvals import set_rule
+
+    b = await request.json()
+    try:
+        with _ops(claims) as conn:
+            out = set_rule(conn, str(b.get("kind", "")),
+                           b.get("over_amount"))
+    except Exception as exc:
+        return _op_error(exc)
+    return JSONResponse({"ok": True, **out})
+
+
+async def _decide(approval_id: str, request: Request, claims: Claims,
+                  *, approve: bool) -> JSONResponse:
+    """Release or refuse one.
+
+    A release that cannot be carried out is not a release that worked,
+    and must not leave a row reading as approved. The replay and the
+    marking are one transaction, so a failure rolls both back; the
+    reason is then written against the request in a second
+    transaction, with the request still waiting.
+    """
+    from engine.approvals import _Failed, decide
+
+    b = {}
+    try:
+        b = await request.json()
+    except Exception:
+        pass
+    try:
+        with _ops(claims) as conn:
+            out = decide(conn, approval_id, approve=approve,
+                         why=str(b.get("why", "") or ""))
+    except _Failed as failed:
+        try:
+            with _ops(claims) as conn:
+                conn.execute(
+                    "update public.approvals set outcome = %s"
+                    " where id = %s and state = 'waiting'",
+                    (f"Could not be carried out: "
+                     f"{failed.why[:300]}", approval_id))
+        except Exception:
+            pass
+        return JSONResponse(
+            {"ok": False,
+             "error": f"Nothing happened -- this could not be carried "
+                      f"out now, and is still waiting. {failed.why[:200]}"},
+            400)
+    except Exception as exc:
+        return _op_error(exc)
+    return JSONResponse({"ok": True, **out})
+
+
+@app.post("/api/approval/{approval_id}/approve")
+async def approve_action(approval_id: str, request: Request,
+                         claims: Claims = Depends(require)) -> JSONResponse:
+    return await _decide(approval_id, request, claims, approve=True)
+
+
+@app.post("/api/approval/{approval_id}/decline")
+async def decline_action(approval_id: str, request: Request,
+                         claims: Claims = Depends(require)) -> JSONResponse:
+    return await _decide(approval_id, request, claims, approve=False)
+
+
+@app.post("/api/approval/{approval_id}/withdraw")
+async def withdraw_action(approval_id: str,
+                          claims: Claims = Depends(require)) -> JSONResponse:
+    """Take back your own request."""
+    from engine.approvals import withdraw
+
+    try:
+        with _ops(claims) as conn:
+            out = withdraw(conn, approval_id)
+    except Exception as exc:
+        return _op_error(exc)
+    return JSONResponse({"ok": True, **out})
+
+
+@app.patch("/api/record/{kind}/{code}")
+async def correct_record(kind: str, code: str, request: Request,
+                         claims: Claims = Depends(require)) -> JSONResponse:
+    """Change a record that is already here.
+
+    Until now every record could be created and none could be
+    corrected. A customer entered as "Shifa Trst", a credit limit
+    typed with a zero too many, payment terms agreed at 45 days and
+    recorded as 30 -- all of it was permanent, and the only way round
+    it was a second record with a slightly different code, which is
+    how a customer list comes to have four Shifas in it.
+
+    Only the fields named in the body change. Sending the whole
+    record back would mean a form that loaded one field and submitted
+    twelve blanks would quietly empty the other eleven.
+
+    Not everything is correctable. A payment, a stock movement and a
+    receipt are append-only on purpose -- each one is a thing that
+    happened, and the fix for a wrong one is a reversal that stays
+    visible, not an edit that makes the original disappear.
+    """
+    from engine.approvals import Hold, gate
+    from engine.db.supabase import NotConfigured, database
+
+    spec = RECORDS.get(kind)
+    if spec is None:
+        raise HTTPException(404, f"There is no {kind} record.")
+    if not spec.get("correctable"):
+        return JSONResponse(
+            {"ok": False,
+             "problems": [f"A {kind.replace('_', ' ')} records something "
+                          f"that happened, so it is not corrected in "
+                          f"place. Reverse it and record it again, so "
+                          f"both are visible."]}, 400)
+
+    key = spec.get("unique") or "code"
+    body = await request.json()
+    if not isinstance(body, dict) or not body:
+        return JSONResponse(
+            {"ok": False, "problems": ["Nothing to change."]}, 400)
+
+    # Only the fields that were sent, cleaned the same way they are
+    # cleaned on the way in. A field cleaned on creation and not on
+    # correction is a second set of rules, and the looser one wins.
+    unknown = [f for f in body if f not in spec["cols"]
+               and f not in (spec.get("lookup") or {})]
+    if unknown:
+        return JSONResponse(
+            {"ok": False,
+             "problems": [f"A {kind.replace('_', ' ')} has no "
+                          f"{', '.join(sorted(unknown))}."]}, 400)
+
+    values, problems = {}, []
+    for col, (label, clean, required) in spec["cols"].items():
+        if col not in body:
+            continue
+        try:
+            got = clean(body.get(col))
+        except ValueError as exc:
+            problems.append(f"{label} {exc}.")
+            continue
+        if got is None and required:
+            problems.append(f"{label} cannot be emptied.")
+            continue
+        values[col] = got
+    if problems:
+        return JSONResponse({"ok": False, "problems": problems}, 400)
+
+    try:
+        with database().as_user(claims.user_id) as conn:
+            found = conn.execute(
+                f"select id from {spec['table']}"
+                f" where upper({key}) = %s", (code.upper(),)).fetchone()
+            if not found:
+                return JSONResponse(
+                    {"ok": False,
+                     "problems": [f"No {kind.replace('_', ' ')} here has "
+                                  f"the code {code}."]}, 404)
+
+            for field, (col, table, lkey) in (spec.get("lookup")
+                                              or {}).items():
+                if field not in body:
+                    continue
+                raw = _txt(body.get(field))
+                if not raw:
+                    values[col] = None
+                    continue
+                hit = conn.execute(
+                    f"select id from {table} where upper({lkey}) = %s",
+                    (raw.upper(),)).fetchone()
+                if not hit:
+                    return JSONResponse(
+                        {"ok": False,
+                         "problems": [f"No record here has the code "
+                                      f"{raw}."]}, 400)
+                values[col] = hit[0]
+
+            for col in spec.get("requires", ()):
+                if col in values and values[col] is None:
+                    return JSONResponse(
+                        {"ok": False,
+                         "problems": [f"{col.replace('_id', '')
+                                           .replace('_', ' ')} is "
+                                      f"needed."]}, 400)
+            if not values:
+                return JSONResponse(
+                    {"ok": False, "problems": ["Nothing to change."]}, 400)
+
+            try:
+                # A credit limit going up waits for a second person
+                # here too. Gating creation and not correction would
+                # leave the control with a door next to it.
+                if kind == "customer" and "credit_limit" in values:
+                    gate(conn, "credit_limit",
+                         {"correct": kind, "code": code,
+                          "values": values,
+                          "credit_limit": values["credit_limit"]})
+                sets = ", ".join(f"{c} = %s" for c in values)
+                row = conn.execute(
+                    f"update {spec['table']} set {sets}"
+                    f" where id = %s returning id",
+                    (*values.values(), found[0])).fetchone()
+            except Hold as hold:
+                return _held(claims, hold)
+            except Exception as exc:
+                return _record_refusal(exc, spec, values)
+            if row is None:
+                return JSONResponse(
+                    {"ok": False,
+                     "problems": ["Your role cannot change this."]}, 403)
+    except NotConfigured:
+        return JSONResponse({"error": "the database is not configured"}, 503)
+
+    return JSONResponse({"ok": True, "id": str(row[0]), "kind": kind,
+                         "changed": sorted(values)})
 
 
 @app.get("/api/export.xlsx")

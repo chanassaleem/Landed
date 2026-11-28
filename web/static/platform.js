@@ -1928,6 +1928,14 @@
       a.title = label;
       a.append(L.icon(L.ICON[view] || L.ICON.items));
       a.append(el('span', 'rail-label', label));
+      /* The badge. buildNav() in app.js appends one and this did not,
+         so every count the app sets -- the overdue figure on Today,
+         the number waiting on a second person -- had nowhere to go
+         and silently did nothing. The guard in the setters hid it:
+         both check for the span and both return quietly when it is
+         missing, which is right for robustness and meant nobody ever
+         saw a count. */
+      a.append(el('span', 'count'));
       a.addEventListener('click', (e) => {
         e.preventDefault();
         if (onClick) onClick(); else L.go(view);
@@ -1937,6 +1945,29 @@
 
     add('Home', 'home');
     add('Today', 'today');
+
+    /* The day's work: three screens that are not modules and were
+       reachable only by typing the address.
+
+       The rail is built here from the server's module list, and
+       anything that is not a module was simply left out of it --
+       Receiving and Stocktake among them. They had rail entries in
+       the VIEWS array in app.js, which is the fallback used when
+       /api/modules cannot be read, so they appeared only when the
+       module list failed. Every other time, a person could reach
+       them from the address bar and nowhere else.
+    
+       They sit here rather than in a module section because they are
+       a shift's work rather than a subject: you open Receiving
+       because a container arrived this morning, not because you want
+       to think about freight. */
+    group.append(el('div', 'sep'));
+    const doing = el('div', 'rail-section');
+    doing.append(el('span', 'rail-label', 'Doing'));
+    group.append(doing);
+    add('Receiving', 'receiving');
+    add('Stocktake', 'stocktake');
+    add('Waiting', 'approvals');
 
     const bySection = {};
     listed.modules.forEach((m) => {
@@ -1957,6 +1988,7 @@
         a.dataset.module = m.id;
         a.append(L.icon(L.ICON[m.id] || L.ICON.items));
         a.append(el('span', 'rail-label', m.name));
+        a.append(el('span', 'count'));
         explains(a, m.title, m.state === 'locked'
           ? `${m.blurb} Not licensed for this business.`
           : m.blurb);
