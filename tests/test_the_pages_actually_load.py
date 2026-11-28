@@ -346,3 +346,31 @@ def test_the_note_does_not_pile_up(page):
     pg.goto(f"{base}/#nope-two", wait_until="networkidle")
     pg.wait_for_timeout(1200)
     assert pg.locator(".went-nowhere").count() == 1
+
+
+def test_a_form_handed_a_value_to_edit_lets_you_edit_it(page):
+    """Everything handed into a form used to be locked.
+
+    Right for the record's own code -- the screen knows it and
+    retyping it is how a correction lands on the wrong row -- and
+    wrong for a value handed in so the person can change what is
+    already there. The reagent form arrived with the machine code
+    and its current list, locked both, and so could be opened and
+    not used.
+    """
+    pg, base = page
+    pg.goto(f"{base}/#m/equipment", wait_until="networkidle")
+    pg.wait_for_timeout(2600)
+    button = pg.locator("tbody button", has_text="Reagents").first
+    if not button.count():
+        pytest.skip("no placement in the seed to open")
+    button.click()
+    pg.wait_for_timeout(1200)
+    fields = pg.evaluate(
+        "[...document.querySelectorAll('.modal-form input')]"
+        ".map(i => [i.name, !!(i.disabled || i.readOnly)])")
+    by_name = dict(fields)
+    assert by_name.get("machine_key") is True, (
+        "the record's own code should stay locked")
+    assert by_name.get("skus") is False, (
+        "the list handed in to be edited cannot be edited")

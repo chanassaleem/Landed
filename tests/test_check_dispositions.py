@@ -294,7 +294,13 @@ GRID = (ROOT / "web" / "static" / "grid.js").read_text()
 
 
 def test_a_finding_can_be_acted_on_without_leaving_the_list():
-    i = PLATFORM.index("      rowActions: [")
+    # Scoped to the quality spec rather than to the first rowActions
+    # in the file. This took whichever module declared one first,
+    # which was quality until another module got row actions of its
+    # own -- and then this read the wrong block and failed for a
+    # reason that had nothing to do with findings.
+    q = PLATFORM.index("    quality: {")
+    i = PLATFORM.index("      rowActions: [", q)
     block = PLATFORM[i:PLATFORM.index("      ],", i)]
     for verb in ("Take", "Hand back", "Accept", "Reopen"):
         assert f"'{verb}'" in block, f"no way to {verb.lower()} a finding"

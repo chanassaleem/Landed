@@ -1229,7 +1229,11 @@ def receiving_options(request: Request, sku: str = "", branch: str = "",
                     for r in conn.execute(
                         "select reference, status, mode, eta"
                         "  from public.shipments"
-                        " where status in ('in_transit','arrived','cleared')"
+                        # Anything but closed. Listing three of the
+                        # four open states meant a shipment booked
+                        # this morning could not be received against
+                        # this afternoon.
+                        " where status <> 'closed'"
                         " order by coalesce(eta, etd) desc nulls last"
                         " limit 40").fetchall()
                 ]
@@ -3083,6 +3087,14 @@ def _one_of(*allowed):
         if s not in allowed:
             raise ValueError(f"has to be one of {', '.join(allowed)}")
         return s
+    # Hung on the function so a test can walk the choices a form
+    # offers against the check constraint behind them. A list here
+    # wider than the constraint turns a refusal naming the field
+    # into "one of those values is not one this app allows", which
+    # says neither which value nor what it should have been -- and
+    # that is how the machine form came to offer three statuses the
+    # table refuses.
+    check.allowed = allowed
     return check
 
 
@@ -3157,8 +3169,9 @@ RECORDS: dict[str, dict] = {
             # would read through to a screen that has no column for it.
             "mode": ("Mode", _one_of("air", "sea", "road", "courier"),
                      False),
-            "status": ("Status", _one_of("draft", "in_transit", "arrived",
-                                         "cleared", "closed"), False),
+            "status": ("Status", _one_of("booked", "in_transit",
+                                         "arrived", "cleared",
+                                         "closed"), False),
             "etd": ("Left on", _day, False),
             "eta": ("Due", _day, False),
         },
@@ -3195,6 +3208,64 @@ RECORDS: dict[str, dict] = {
                                    "reference"),
         },
         "requires": ("shipment_id",),
+    },
+    # A machine placed with a customer, and the jobs against it.
+    #
+    # Both modules read well and neither could be written to from a
+    # screen -- the same gap purchase orders had. An importer who
+    # places analysers and sells the reagents for them cannot answer
+    # whether a placement has paid for itself if the placement was
+    # never recorded, and the equipment module's whole purpose is
+    # that question.
+    "machine": {
+        "correctable": True,
+        "table": "public.machines",
+        "cols": {
+            "machine_key": ("Machine code", _upper, True),
+            "model": ("Model", _txt, True),
+            "serial_no": ("Serial number", _txt, False),
+            "placed_date": ("Placed", _day, False),
+            "capital_cost": ("What it cost you", _number, False),
+            "contract_months": ("Contract months", _whole, False),
+            "expected_monthly_tests": ("Tests a month, expected",
+                                       _number, False),
+            "revenue_per_test": ("Revenue a test", _number, False),
+            # The four the table's check constraint allows, and no
+            # more. A list here that is wider than the constraint
+            # turns a validation refusal naming the field into a
+            # database refusal that says "one of those values is not
+            # one this app allows" and does not say which.
+            "status": ("Status",
+                       _one_of("placed", "returned", "sold", "retired"),
+                       False),
+        },
+        "lookup": {
+            "customer_code": ("customer_id", "public.customers", "code"),
+            "branch": ("location_id", "public.locations", "code"),
+        },
+        "unique": "machine_key",
+    },
+    "service_job": {
+        "correctable": True,
+        "table": "public.service_jobs",
+        "cols": {
+            "job_no": ("Job number", _upper, True),
+            "opened_date": ("Opened", _day, True),
+            "closed_date": ("Closed", _day, False),
+            "labour_hours": ("Hours spent", _number, False),
+            "labour_hours_billed": ("Hours billed", _number, False),
+            "parts_cost": ("Parts, at cost", _number, False),
+            "parts_charged": ("Parts, charged", _number, False),
+            "is_warranty": ("Under warranty", _flag, False),
+            "is_repeat_visit": ("A repeat visit", _flag, False),
+            "downtime_days": ("Days down", _number, False),
+            "note": ("Note", _txt, False),
+        },
+        "lookup": {
+            "machine": ("machine_id", "public.machines", "machine_key"),
+            "branch": ("location_id", "public.locations", "code"),
+        },
+        "unique": "job_no",
     },
     "commitment": {
         "correctable": True,
@@ -3794,6 +3865,78 @@ def read_invoices(limit: int = 120,
         "margin_rows": len(priced),
         "unbilled_at_cost": round(sum(r["at_cost"] for r in loose), 2),
     })
+
+
+@app.put("/api/machine/{machine_key}/reagents")
+async def link_reagents(machine_key: str, request: Request,
+                        claims: Claims = Depends(require)) -> JSONResponse:
+    """Which reagents a placement consumes.
+
+    The equipment screen's own explanation told people to do this --
+    "link the reagents this model takes to it, and the recovery
+    follows from the sales already in the ledger" -- and there was no
+    way to do it. The table has no id column, so it does not fit the
+    generic record handler, and it had no endpoint of its own.
+
+    The whole set is sent, not one addition, because that is how
+    somebody thinks about it: this model takes these three reagents.
+    Sending one at a time would need a second action to take one
+    away, and a screen that can add but not remove is how a wrong
+    link stays linked.
+    """
+    from engine.db.supabase import NotConfigured, database
+
+    body = await request.json()
+    skus = body.get("skus")
+    if isinstance(skus, str):
+        skus = [x.strip() for x in skus.replace("\n", ",").split(",")]
+    if not isinstance(skus, list):
+        skus = []
+    skus = [str(x).strip().upper() for x in skus if str(x).strip()]
+
+    try:
+        with database().as_user(claims.user_id) as conn:
+            found = conn.execute(
+                "select id, org_id from public.machines"
+                " where upper(machine_key) = %s",
+                (machine_key.upper(),)).fetchone()
+            if not found:
+                return JSONResponse(
+                    {"ok": False,
+                     "problems": [f"No machine here has the code "
+                                  f"{machine_key}."]}, 404)
+            machine_id, org = found
+
+            ids = {}
+            for sku in skus:
+                hit = conn.execute(
+                    "select id from public.items where upper(sku) = %s",
+                    (sku,)).fetchone()
+                if not hit:
+                    return JSONResponse(
+                        {"ok": False,
+                         "problems": [f"No item here has the code "
+                                      f"{sku}."]}, 400)
+                ids[sku] = hit[0]
+
+            # Replace the set rather than add to it. Written as a
+            # delete-then-insert inside the one transaction, so a
+            # half-applied change cannot leave a machine linked to
+            # some of the old reagents and some of the new.
+            conn.execute(
+                "delete from public.item_machines where machine_id = %s",
+                (machine_id,))
+            for sku, item_id in ids.items():
+                conn.execute(
+                    "insert into public.item_machines (org_id, item_id,"
+                    " machine_id) values (%s, %s, %s)"
+                    " on conflict do nothing", (org, item_id, machine_id))
+    except NotConfigured:
+        return JSONResponse({"error": "the database is not configured"}, 503)
+    except Exception as exc:
+        return _op_error(exc)
+    return JSONResponse({"ok": True, "machine": machine_key,
+                         "reagents": sorted(ids)})
 
 
 @app.get("/api/export.xlsx")

@@ -578,7 +578,20 @@
         ['net_recovered', 'Recovered', 'money'],
         ['recovery_pct', 'Recovered', 'pct'],
         ['payback_months', 'Pays back in', 'months'],
+        /* What the placement consumes. The screen's own explanation
+           told people to link these and then showed no sign of
+           whether any were linked, so somebody who had just done it
+           had no way to tell that it had worked. */
+        ['reagents', 'Reagents', 'text'],
         ['status', 'Verdict', 'state'],
+      ],
+      rowActions: [
+        { label: () => 'Reagents',
+          title: 'Which reagents this placement consumes',
+          run: (r) => window.LANDED_RECORDS && window.LANDED_RECORDS.show(
+            'reagent_link',
+            () => L.go(location.hash.slice(1)),
+            { machine_key: r.machine_key, skus: r.reagents || '' }) },
       ],
       tiles: [
         ['capital_deployed', 'Capital out there', 'money'],

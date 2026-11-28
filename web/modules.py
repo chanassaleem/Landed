@@ -831,6 +831,33 @@ def _equipment(f) -> dict:
                           "payback_months", "monthly_margin_rate",
                           "margin_recovered"):
                 r[field] = None
+
+    # Which reagents each placement is linked to.
+    #
+    # The screen's own explanation told people to link them -- "link
+    # the reagents this model takes to it, and the recovery follows
+    # from the sales already in the ledger" -- and then showed no
+    # sign of whether any were, so somebody who had just done it had
+    # no way to tell that it had worked.
+    # Read straight from the table rather than from the snapshot,
+    # which does not carry the link. Guarded because Facts is built
+    # without a connection in the engine's own tests, and a module
+    # that cannot be computed without a database is one the engine
+    # cannot be tested through.
+    linked = {}
+    conn = getattr(f, "conn", None)
+    if conn is not None:
+        for key, skus in conn.execute(
+                "select m.machine_key,"
+                "       string_agg(i.sku, ', ' order by i.sku)"
+                "  from public.item_machines im"
+                "  join public.machines m on m.id = im.machine_id"
+                "  join public.items i on i.id = im.item_id"
+                " group by m.machine_key").fetchall():
+            linked[key] = skus
+    for r in rows:
+        r["reagents"] = linked.get(r.get("machine_key"), "")
+
     return {
         "rows": rows,
         "totals": {

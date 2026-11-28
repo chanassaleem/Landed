@@ -116,6 +116,89 @@
        for it. Each used to arrive only as a row in the import
        workbook, which is a workflow for the first load of history
        and not for a buyer who has just put the phone down. */
+    reagent_link: {
+      title: 'Which reagents this machine takes',
+      blurb: 'Recovery is measured from the reagents a placement '
+        + 'consumes, so until these are named the screen can only say '
+        + 'how much capital is out there. The sales are already in '
+        + 'the ledger \u2014 this is what tells it which of them '
+        + 'belong to this machine.',
+      put: '/api/machine/{machine_key}/reagents',
+      fields: [
+        ['machine_key', 'Machine code', 'text', { req: true }],
+        ['skus', 'Item codes', 'text', {
+          /* Handed in filled so the person edits the list they
+             have, rather than retyping it from the row behind the
+             dialog. */
+          prefill: true,
+          hint: 'Separated by commas. This is the whole list, not an '
+            + 'addition \u2014 what you leave out is unlinked, so a '
+            + 'reagent linked to the wrong machine can be taken off '
+            + 'here too.' }],
+      ],
+    },
+    machine: {
+      title: 'Place a machine',
+      blurb: 'An analyser put in with a customer, and what it cost you '
+        + 'to put it there. Equipment reads this to work out whether '
+        + 'the placement has paid for itself \u2014 which it cannot '
+        + 'answer at all for a machine nobody recorded.',
+      post: '/api/record/machine',
+      fields: [
+        ['machine_key', 'Machine code', 'text',
+          { req: true, hint: 'Yours. It is what a service job is '
+            + 'filed against.' }],
+        ['model', 'Model', 'text', { req: true }],
+        ['serial_no', 'Serial number', 'text', {}],
+        ['customer_code', 'With which customer', 'text',
+          { hint: 'Blank for one standing in your own branch.' }],
+        ['branch', 'Which branch owns it', 'text', {}],
+        ['placed_date', 'Placed', 'date', {}],
+        ['capital_cost', 'What it cost you', 'number',
+          { hint: 'The capital you have out against this placement. '
+            + 'Recovery is measured against it, so a blank here '
+            + 'makes every machine look paid off.' }],
+        ['contract_months', 'Contract months', 'number', {}],
+        ['expected_monthly_tests', 'Tests a month, expected', 'number',
+          { hint: 'What the placement was justified on. Actual '
+            + 'throughput is read from the reagents that sold, not '
+            + 'from this.' }],
+        ['revenue_per_test', 'Revenue a test', 'number', {}],
+        ['status', 'Status', 'select', {
+          options: [['placed', 'Placed'], ['returned', 'Returned'],
+            ['sold', 'Sold to them'], ['retired', 'Retired']] }],
+      ],
+    },
+    service_job: {
+      title: 'Open a service job',
+      blurb: 'A visit to a machine, what it took and what was billed '
+        + 'for it. The gap between the two is what service actually '
+        + 'costs, which is the number a contract is priced from.',
+      post: '/api/record/service_job',
+      fields: [
+        ['job_no', 'Job number', 'text', { req: true }],
+        ['machine', 'Which machine', 'text',
+          { hint: 'The machine code. Blank for a job against no '
+            + 'particular machine.' }],
+        ['branch', 'Which branch', 'text', {}],
+        ['opened_date', 'Opened', 'date', { req: true }],
+        ['closed_date', 'Closed', 'date',
+          { hint: 'Leave blank while it is open and set it when the '
+            + 'job is done.' }],
+        ['labour_hours', 'Hours spent', 'number', {}],
+        ['labour_hours_billed', 'Hours billed', 'number',
+          { hint: 'What the customer paid for. Under warranty this is '
+            + 'nil and the hours are still real.' }],
+        ['parts_cost', 'Parts, at cost', 'number', {}],
+        ['parts_charged', 'Parts, charged', 'number', {}],
+        ['downtime_days', 'Days the machine was down', 'number', {}],
+        ['is_warranty', 'Under warranty', 'check', {}],
+        ['is_repeat_visit', 'A repeat visit', 'check', {
+          hint: 'Back for the same fault. Repeat visits are where a '
+            + 'service contract stops making money.' }],
+        ['note', 'Note', 'text', {}],
+      ],
+    },
     invoice: {
       title: 'Raise an invoice',
       blurb: 'What you sold, and the stock that left to satisfy it. '
@@ -196,7 +279,7 @@
             ['courier', 'Courier']],
         }],
         ['status', 'Where it is', 'select', {
-          options: [['draft', 'Not shipped yet'],
+          options: [['booked', 'Booked, not sailed'],
             ['in_transit', 'In transit'], ['arrived', 'Arrived'],
             ['cleared', 'Cleared'], ['closed', 'Closed']],
         }],
@@ -511,6 +594,12 @@
        earned, so it is where the invoice is raised -- and raising it
        here is what takes the stock off the shelf. */
     sell: ['invoice'],
+    /* Both of these read well and neither could be written to. An
+       importer who places analysers and sells the reagents for them
+       cannot answer whether a placement paid for itself if the
+       placement was never recorded. */
+    equipment: ['machine'],
+    service: ['service_job'],
     customers: ['customer', 'supplier', 'interaction'],
     people: ['employee'],
     intelligence: ['opportunity'],
@@ -711,8 +800,17 @@
          historical record should be able to see which record, and a
          form that silently carries an identity in a hidden input is
          one nobody can check before they press the button. */
+      /* Locked, unless the spec says this one is a starting value
+         rather than an identity.
+         Everything handed in used to be locked, which is right for
+         the record's own code -- the screen knows it and retyping it
+         is how a correction lands on the wrong row -- and wrong for
+         a field handed in so the person can edit what is already
+         there. The reagent form arrived with both the machine code
+         and its current list, and locked the list as well, so the
+         form could be opened and not used. */
       grid.append(field([name, label, type,
-        { ...opt, value: fixed[name], locked: true }]));
+        { ...opt, value: fixed[name], locked: !opt.prefill }]));
     });
     form.append(grid);
 
@@ -767,14 +865,36 @@
         if (!input) return;
         if (type === 'check') { body[name] = input.checked; return; }
         const v = input.value.trim();
-        if (v === '') return;
-        body[name] = type === 'number' ? Number(v) : v;
+        /* An emptied field is normally left out, so a form that
+           omits it does not blank a column somebody did not touch.
+           A form that sends a whole set is the opposite: emptying
+           the box is how you unlink the last one, and dropping it
+           would make that the one change the form cannot make. */
+        if (v === '' && !spec.put) return;
+        body[name] = (type === 'number' && v !== '') ? Number(v) : v;
       });
 
       let out;
       try {
-        const res = await fetch(spec.post, {
-          method: 'POST',
+        /* Most forms post to a fixed address. A few address one
+           record -- the reagents a machine takes -- and those PUT to
+           a path with the record's own code in it, because sending
+           the whole set to a collection would read as creating one.
+           Any {field} in the path is filled from the body and then
+           dropped from it: it is in the address, and sending it
+           twice invites the two to disagree. */
+        let url = spec.post;
+        let method = 'POST';
+        if (spec.put) {
+          method = 'PUT';
+          url = spec.put.replace(/\{(\w+)\}/g, (_m, name) => {
+            const v = encodeURIComponent(body[name] || '');
+            delete body[name];
+            return v;
+          });
+        }
+        const res = await fetch(url, {
+          method,
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(body),
         });

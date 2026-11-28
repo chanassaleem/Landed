@@ -92,14 +92,40 @@ def evaluate(
             # retrieve an analyser that is working fine and selling
             # well under a reagent nobody has linked to it.
             status = PaybackStatus.UNMEASURED
-            why = (
-                f"No reagent sale has been recorded against this "
-                f"placement, so there is nothing to measure recovery "
-                f"from. {money(m.capital_cost, thresholds.currency, thresholds.number_scale)} of capital is "
-                f"placed. Link the reagents this model takes to it, "
-                f"and the recovery follows from the sales already in "
-                f"the ledger."
-            )
+            capital = money(m.capital_cost, thresholds.currency,
+                            thresholds.number_scale)
+            if m.unattributed_reagent_sales:
+                # The reagents ARE linked, and that is the problem:
+                # another placement at the same branch takes the same
+                # one, so a sale of it could have come off either
+                # machine and crediting it to one would be a guess
+                # with two decimal places.
+                #
+                # Telling this person to "link the reagents this
+                # model takes to it" -- which the other branch of
+                # this said, because it was the only branch -- sends
+                # them to do the thing they have already done, find
+                # it already done, and conclude the screen is broken.
+                why = (
+                    f"{m.unattributed_reagent_sales} reagent sale"
+                    f"{'' if m.unattributed_reagent_sales == 1 else 's'} "
+                    f"at this branch could have come off this "
+                    f"placement or another one that takes the same "
+                    f"reagent, so none of them can be credited to "
+                    f"either without guessing. {capital} of capital "
+                    f"is placed. Either link a reagent only this "
+                    f"machine takes, or move one of the two to "
+                    f"another branch."
+                )
+            else:
+                why = (
+                    f"No reagent sale has been recorded against this "
+                    f"placement, so there is nothing to measure "
+                    f"recovery from. {capital} of capital is placed. "
+                    f"Link the reagents this model takes to it, and "
+                    f"the recovery follows from the sales already in "
+                    f"the ledger."
+                )
         elif elapsed < thresholds.placement_min_months_to_judge:
             status = PaybackStatus.RAMPING
             why = (

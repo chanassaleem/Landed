@@ -60,7 +60,12 @@ def test_a_form_opened_from_a_row_is_told_which_record():
     form opened from that very row is how a correction ends up filed
     against the wrong line."""
     assert "function show(key, after, given)" in RECORDS
-    assert "locked: true" in RECORDS
+    # The record's own code is locked. It used to be `locked: true`
+    # for everything handed in, which also locked a value handed in
+    # so the person could change it -- a form that opens and cannot
+    # be used. Locked now unless the field says it is a starting
+    # value.
+    assert "locked: !opt.prefill" in RECORDS
 
 
 def test_the_identity_is_shown_rather_than_hidden():
