@@ -44,6 +44,18 @@ jobs:
         env:
           LANDED_TEST_DSN: postgres://postgres:postgres@localhost:5432/landed
 
+      # A backup nobody has restored is a backup nobody has. This
+      # runs the same script docs/RUNBOOK.md tells an operator to
+      # run monthly, against the schema as it is on this commit --
+      # so a migration that does not survive a dump and restore
+      # fails here rather than on the day somebody needs it.
+      - name: A backup must come back whole
+        run: |
+          python tools/migrate.py apply
+          python tools/restore_check.py
+        env:
+          DATABASE_URL: postgres://postgres:postgres@localhost:5432/landed
+
       # Installed after the suite above, not before, so a browser the
       # runner cannot fetch fails this step alone rather than hiding
       # every engine failure behind a setup error.

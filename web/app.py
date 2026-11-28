@@ -200,6 +200,136 @@ def health() -> dict:
     return {"status": "ok", "version": __version__}
 
 
+# What a monitor should look at every few minutes.
+#
+# Each reading is (name, sql, the figure above which somebody
+# should look, what it means). The sentence matters as much as the
+# number: an alert that fires with no idea what to do about it is
+# an alert somebody silences.
+#
+# Module level rather than inside the handler, so docs/RUNBOOK.md
+# can be checked against it. The runbook has a row per reading
+# saying what to do, written by hand, and nothing but that check
+# holds the two together -- a reading renamed here and not there
+# sends somebody at two in the morning to a table entry that is
+# not in the document.
+BOOK_PROBES: tuple[tuple[str, str, int | None, str], ...] = (
+    ("migrations_applied",
+     "select count(*) from public.schema_migrations", None,
+     "How far the schema has been taken. A deploy that did not run "
+     "its migrations shows up here before it shows up as a missing "
+     "column on somebody's screen."),
+    ("approvals_waiting",
+     "select count(*) from public.approvals where state = 'waiting'",
+     25,
+     "Held actions nobody has decided. A queue that grows means the "
+     "threshold is too low or the approvers have stopped looking, "
+     "and both end with people working around it."),
+    ("approvals_stale",
+     "select count(*) from public.approvals where state = 'waiting'"
+     "   and requested_at < now() - interval '3 days'", 1,
+     "A held action waiting three days. Somebody is blocked and has "
+     "probably stopped waiting."),
+    ("stocktakes_open",
+     "select count(*) from public.stocktakes where status = 'open'"
+     "   and opened_at < now() - interval '2 days'", 1,
+     "A count left open. Nothing it holds has reached the stock "
+     "figure, so the shelf and the book have been disagreeing since "
+     "it started."),
+    ("provisional_costs",
+     "select count(*) from public.item_cost where provisional", 50,
+     "Items whose landed cost will move when a shipment's charges "
+     "are entered. Every margin on them is a guess."),
+    ("negative_shelves",
+     "select count(*) from (select item_id, location_id"
+     "   from public.stock_movement group by item_id, location_id"
+     "  having sum(qty) < 0) s", 1,
+     "A shelf below zero. Always a missing receipt somewhere, and "
+     "every figure derived from that line is wrong until it is "
+     "found."),
+    ("unbilled_sales",
+     "select count(*) from public.sold_not_invoiced", 40,
+     "Stock that left with no invoice behind it in the last 120 "
+     "days. Some of it is samples; the rest is revenue nobody "
+     "billed."),
+    ("sign_ins_refused_today",
+     "select count(*) from public.sign_ins where not ok"
+     "   and at > now() - interval '1 day'", 20,
+     "Refused sign-ins. A handful is people mistyping; twenty "
+     "against one address is somebody guessing."),
+)
+
+
+@app.get("/health/book")
+def health_book(response: Response) -> dict:
+    """Is the book in a state somebody should be told about?
+
+    /health says the process is up. /health/supabase says the
+    database is reachable and its policies are on. Neither says
+    anything about the failures that do not page anybody: nothing
+    is down, every request returns 200, and a figure has been
+    quietly wrong since Tuesday.
+
+    `watch` names the readings that have crossed their line. A
+    monitor can alert on it being non-empty and read the rest when
+    somebody opens it.
+
+    Read as the service role, because a monitor has no session and
+    the question is about every organisation rather than one.
+    Nothing here is a row of anybody's data -- they are counts,
+    which is what makes it safe to answer without one.
+    """
+    from engine.db.supabase import NotConfigured, database
+
+    try:
+        db = database()
+    except NotConfigured as exc:
+        response.status_code = 503
+        return {"ok": False, "configured": False, "detail": str(exc)}
+
+    out: dict = {"ok": True, "configured": True,
+                 "version": __version__, "watch": [], "readings": {}}
+    try:
+        with db.as_service() as conn:
+            for name, sql, limit, why in BOOK_PROBES:
+                try:
+                    # Each in its own savepoint.
+                    #
+                    # Without it the first probe that fails aborts
+                    # the transaction and every one after it comes
+                    # back "current transaction is aborted" -- so
+                    # an endpoint whose whole purpose is to keep
+                    # reporting when something is wrong went silent
+                    # on all eight readings because one table was
+                    # missing. Which is the failure it exists to
+                    # catch, happening to it.
+                    with conn.transaction():
+                        got = conn.execute(sql).fetchone()[0]
+                except Exception as exc:            # noqa: BLE001
+                    out["readings"][name] = {
+                        "value": None,
+                        "note": f"could not be read: "
+                                f"{str(exc).splitlines()[0][:120]}"}
+                    continue
+                reading = {"value": int(got), "means": why}
+                if limit is not None:
+                    reading["look_above"] = limit
+                    if got >= limit:
+                        out["watch"].append(name)
+                out["readings"][name] = reading
+    except Exception as exc:                        # noqa: BLE001
+        from engine.db.supabase import redact
+
+        response.status_code = 503
+        return {"ok": False, "configured": True,
+                "detail": redact(str(exc))[:200]}
+
+    # 200 either way. A reading over its line is something to look
+    # at, not an outage, and a monitor that restarts the process
+    # because a stocktake was left open is worse than no monitor.
+    return out
+
+
 @app.get("/health/supabase")
 def health_supabase(response: Response) -> dict:
     """Is the database reachable, and are its policies actually on?
