@@ -325,7 +325,16 @@ def test_a_member_who_signed_up_can_be_promoted_and_removed(api):
     assert r.status_code == 200, r.text[:300]
     assert r.json()["role"] == "manager"
 
-    r = client.request("DELETE", f"/api/users/{hire}")
+    # Removing a membership is refused by default now: it is where
+    # the email lives, so deleting it turns every change that person
+    # made into "(unknown)" on the history screen. Suspension is the
+    # route; this still exercises the removal, which a request to be
+    # forgotten needs.
+    refused = client.request("DELETE", f"/api/users/{hire}")
+    assert refused.status_code == 409
+    assert "withdraw their access" in refused.text.lower()
+
+    r = client.request("DELETE", f"/api/users/{hire}?forget=yes")
     assert r.status_code == 200 and r.json()["was"] == "manager"
     assert [m["user_id"] for m in
             client.get("/api/users").json()["members"]] == [str(OWNER)]

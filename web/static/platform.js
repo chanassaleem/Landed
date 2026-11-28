@@ -1632,13 +1632,16 @@
     mp.append(plainTable({
       cols: [['who', 'Who', 'text'], ['role', 'Role', 'said'],
         ['where', 'Branches', 'text'], ['since', 'Since', 'date'],
-        ['act', '', 'text']],
+        /* An access review reads this list. One that shows a
+           leaver looking exactly like everybody else is the review
+           failing. */
+        ['state', 'Access', 'text']],
     }, d.members.map((m) => ({
       who: m.is_you ? `${m.email} (you)` : `Member ${m.user_id.slice(0, 8)}`,
       role: m.role,
       where: branch(m.locations),
       since: m.since,
-      act: '',
+      state: m.status === 'suspended' ? 'Withdrawn' : 'Active',
     }))));
     members.append(mp);
 
@@ -1797,7 +1800,10 @@
     head.append(el('h2', '', 'Change what somebody can do'));
     head.append(el('p', '', 'Your own membership is not here. The only '
       + 'owner of a business demoting themselves loses it, with nobody '
-      + 'left who can let them back in.'));
+      + 'left who can let them back in. Withdrawing access stops '
+      + 'somebody getting in and keeps their name on what they '
+      + 'already did \u2014 which is what a review needs and what '
+      + 'deleting them takes away.'));
     sec.append(head);
     const panel = el('div', 'panel');
     const list = el('div', 'change-list');
@@ -1869,11 +1875,30 @@
         }
         renderPeople();
       });
-      const drop = el('button', '', 'Remove');
+      /* Withdraw access, not remove.
+         Remove deleted the membership, and the membership is where
+         the email lives -- auth.users is not readable by a tenant
+         -- so a leaver taken out this way turned every change they
+         had ever made into "(unknown)" on the history screen. The
+         ledger kept its rows and lost who wrote them, which is the
+         half of it a review needs. */
+      const off = m.status === 'suspended';
+      const drop = el('button', '', off
+        ? 'Give access back' : 'Withdraw access');
       drop.type = 'button';
       drop.addEventListener('click', async () => {
         drop.disabled = true;
-        await fetch(`/api/users/${m.user_id}`, { method: 'DELETE' });
+        drop.textContent = 'Working…';
+        const res = await fetch(
+          `/api/member/${m.user_id}/${off ? 'restore' : 'suspend'}`,
+          { method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: '{}' });
+        if (!res.ok) {
+          const d_ = await res.json().catch(() => ({}));
+          window.alert((d_.problems || [d_.error
+            || 'That was refused.']).join(' '));
+        }
         renderPeople();
       });
       row.append(sel);

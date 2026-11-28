@@ -347,7 +347,7 @@ function go(view) {
   if (line) line.hidden = !WITH_LINE.has(view);
   closeDetail();
   if (view === 'home' && S.data) renderHome();
-  if (view === 'settings') renderSettings();
+  if (view === 'settings') { renderSettings(); renderSignIn(); }
   if (view === 'import') renderModel();
   if (view === 'receiving') wireReceiving();
   if (view === 'stocktake') wireStocktake();
@@ -3010,11 +3010,11 @@ function wireStocktake() {
   listCounts();
 }
 
-async function askCount(url, body) {
-  const res = await fetch(url, body ? {
-    method: 'POST',
+async function askCount(url, body, method) {
+  const res = await fetch(url, (body || method) ? {
+    method: method || 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
+    ...(body ? { body: JSON.stringify(body) } : {}),
   } : undefined);
   const text = await res.text();
   const d = text ? JSON.parse(text) : {};
@@ -3788,4 +3788,168 @@ function plainDay(iso) {
   if (same(d, y)) return 'Yesterday';
   return d.toLocaleDateString(GROUPING,
     { weekday: 'long', day: 'numeric', month: 'long' });
+}
+
+/* --------------------------------------------------- two factors
+   A second factor on your own account.
+
+   The factor belongs to the person, not to the business, so this
+   lives in Settings beside the things somebody changes about
+   themselves rather than in People beside the things an owner
+   changes about everybody.
+
+   It is not on until a code from their own phone has been
+   accepted. An enrolment that switched on when it was created
+   would lock out anybody whose scan silently failed, and they
+   would find out at the next sign-in with nobody able to help. */
+
+async function renderSignIn() {
+  const host = $('mfa-panel');
+  if (!host) return;
+  host.textContent = '';
+  host.append(el('p', 'loading', 'Reading…'));
+  let d;
+  try {
+    d = await askCount('/api/mfa');
+  } catch (e) {
+    host.textContent = '';
+    host.append(empty('Two-factor could not be read', e.message));
+    return;
+  }
+  host.textContent = '';
+  const head = el('div', 'mfa-head');
+  head.append(el('strong', '', d.on
+    ? 'Two-factor is on for your account'
+    : 'Two-factor is not on for your account'));
+  head.append(el('p', 'dim', d.on
+    ? 'Your authenticator app is asked for a code when you sign in.'
+    : 'A code from an app on your phone, as well as your password. '
+      + 'It takes about a minute to set up.'));
+  host.append(head);
+
+  if (d.on) {
+    const off = el('button', 'btn', 'Turn it off');
+    off.type = 'button';
+    const live = (d.factors || []).find((f) => f.status === 'verified');
+    off.addEventListener('click', async () => {
+      off.disabled = true;
+      off.textContent = 'Working…';
+      try {
+        await askCount(`/api/mfa/${live.id}`, null, 'DELETE');
+      } catch (e) {
+        host.append(el('p', 'ap-failed', e.message));
+      }
+      renderSignIn();
+    });
+    host.append(off);
+    return;
+  }
+
+  const start = el('button', 'btn primary', 'Set it up');
+  start.type = 'button';
+  start.style.width = 'auto';
+  start.addEventListener('click', () => enrolMfa(host, start));
+  host.append(start);
+  renderControls();
+}
+
+async function enrolMfa(host, start) {
+  start.disabled = true;
+  start.textContent = 'Starting…';
+  let d;
+  try {
+    d = await askCount('/api/mfa/enroll', {});
+  } catch (e) {
+    start.disabled = false;
+    start.textContent = 'Set it up';
+    host.append(el('p', 'ap-failed', e.message));
+    return;
+  }
+  start.remove();
+
+  const steps = el('div', 'mfa-setup');
+  steps.append(el('p', '', 'Scan this with your authenticator app '
+    + '— Google Authenticator, 1Password, Authy, any of them.'));
+  if (d.qr) {
+    const box = el('div', 'mfa-qr');
+    /* The SVG comes from our own server, built from a string we
+       made. It is set as markup because that is what an inline SVG
+       is; nothing from the person or from another site reaches
+       here. */
+    box.innerHTML = d.qr;
+    steps.append(box);
+  }
+  steps.append(el('p', 'dim', 'Or type this in by hand:'));
+  const key = el('p', 'mfa-secret', d.typed || d.secret || '');
+  steps.append(key);
+
+  const row = el('div', 'mfa-confirm');
+  const label = el('label', '', 'The six digits it shows now');
+  label.htmlFor = 'mfa-code';
+  const box = el('input');
+  box.id = 'mfa-code';
+  box.type = 'text';
+  box.inputMode = 'numeric';
+  box.autocomplete = 'one-time-code';
+  box.maxLength = 7;
+  box.placeholder = '000000';
+  const go = el('button', 'btn primary', 'Turn it on');
+  go.type = 'button';
+  go.style.width = 'auto';
+  const fail = el('p', 'ap-failed');
+  fail.hidden = true;
+
+  const submit = async () => {
+    fail.hidden = true;
+    go.disabled = true;
+    go.textContent = 'Checking…';
+    try {
+      await askCount('/api/mfa/verify',
+        { factor_id: d.factor_id, code: box.value });
+    } catch (e) {
+      fail.textContent = e.message;
+      fail.hidden = false;
+      go.disabled = false;
+      go.textContent = 'Turn it on';
+      return;
+    }
+    renderSignIn();
+  };
+  go.addEventListener('click', submit);
+  box.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); submit(); }
+  });
+
+  row.append(label);
+  row.append(box);
+  row.append(go);
+  steps.append(row);
+  steps.append(fail);
+  host.append(steps);
+  box.focus();
+}
+
+async function renderControls() {
+  const host = $('controls-panel');
+  if (!host) return;
+  let d;
+  try {
+    d = await askCount('/api/access-controls');
+  } catch (e) {
+    return;
+  }
+  host.textContent = '';
+  host.append(el('h3', 'ctl-head', 'What is in place, and what is not'));
+  const list = el('div', 'ctl-list');
+  (d.controls || []).forEach((c) => {
+    const row = el('div', `ctl ctl-${c.state}`);
+    const top = el('div', 'ctl-top');
+    top.append(el('span', 'ctl-what', c.what));
+    top.append(el('span', 'ctl-state', c.state === 'on' ? 'In place'
+      : 'Not built'));
+    row.append(top);
+    row.append(el('p', 'ctl-detail', c.detail));
+    list.append(row);
+  });
+  host.append(list);
 }

@@ -3566,3 +3566,117 @@ td.unsure.can-edit:hover {
   .hist-filters { gap: 6px; }
   .hist-count { margin-left: 0; width: 100%; }
 }
+
+/* ---------------------------------------------- signing in
+   A second factor, and the honest list beside it. */
+
+.mfa-head { margin-bottom: 10px; }
+.mfa-head p { margin: 4px 0 0; font-size: 13px; }
+
+.mfa-setup { margin-top: 12px; max-width: 46ch; }
+.mfa-setup p { margin: 0 0 8px; font-size: 13px; line-height: 1.5; }
+
+.mfa-qr {
+  /* The QR is black on transparent, which disappears on a dark
+     field. A white plate under it rather than recolouring the code:
+     a camera reads dark-on-light and a cleverly inverted one is a
+     QR that works on half the phones. */
+  display: inline-block;
+  padding: 10px;
+  margin: 2px 0 10px;
+  background: #FFFFFF;
+  border-radius: var(--r);
+}
+
+.mfa-secret {
+  font-family: var(--mono);
+  font-size: 14px;
+  letter-spacing: .04em;
+  padding: 8px 10px;
+  background: var(--sunk);
+  border-radius: var(--r);
+  user-select: all;
+  overflow-wrap: anywhere;
+}
+
+.mfa-confirm {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+.mfa-confirm label {
+  flex: 1 1 100%;
+  font-size: 12px;
+  color: var(--text-3);
+}
+.mfa-confirm input {
+  width: 10ch;
+  font-family: var(--mono);
+  font-size: 16px;
+  letter-spacing: .12em;
+  text-align: center;
+}
+.mfa-confirm .btn { width: auto; }
+
+/* Its own panel, so it reads as a separate thing from the button
+   above it rather than as a list of what that button does. */
+#controls-panel { margin-top: 10px; }
+
+.ctl-head {
+  margin: 0 0 10px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: .02em;
+  color: var(--text-3);
+}
+
+.ctl-list { display: grid; gap: 2px; }
+
+.ctl {
+  padding: 10px 0;
+  border-top: 1px solid var(--rule-2);
+}
+.ctl:first-child { border-top: 0; }
+
+/* The state sits beside what it describes, not at the far edge of
+   a 1440px panel. Across that gap the eye cannot carry a line, so
+   "Single sign-on" and "Not built" read as two unrelated columns. */
+.ctl-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  max-width: 72ch;
+}
+
+.ctl-detail,
+.ctl-top { max-width: 72ch; }
+
+.ctl-what { font-size: 13px; color: var(--text); }
+
+.ctl-state {
+  font-size: 11px;
+  letter-spacing: .03em;
+  white-space: nowrap;
+  color: var(--text-3);
+}
+/* The state is said in words as well as coloured: the difference
+   between a control that is in place and one that is not should not
+   rest on telling two greys apart. */
+.ctl-on  .ctl-state { color: var(--transit); }
+.ctl-off .ctl-state { color: var(--attention); }
+
+.ctl-detail {
+  margin: 3px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-3);
+  max-width: 68ch;
+}
+
+@media (max-width: 620px) {
+  .ctl-top { display: block; }
+  .ctl-state { display: block; margin-top: 2px; }
+}

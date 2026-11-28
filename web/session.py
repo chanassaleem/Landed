@@ -232,6 +232,95 @@ def secure_cookies() -> bool:
     """
     return os.environ.get("LANDED_ENV", "").lower() not in INSECURE_OK
 
+    # ------------------------------------------------------------ MFA
+    #
+    # TOTP, which Supabase enables on every project at no cost. Three
+    # calls: enrol returns a secret and the URI to put in a QR code,
+    # challenge opens a window for a code, verify closes it. The
+    # factor is not active until a code from the person's own phone
+    # has been accepted, which is the point -- an enrolment that
+    # activated on creation would lock out anybody whose scan failed.
+    #
+    # All of them act as the signed-in person, with their access
+    # token, because a factor belongs to a user and not to the
+    # project. The service key is not involved and must not be: it
+    # could enrol a factor on somebody else's account.
+
+    def _as_user(self, token: str) -> dict:
+        return {**self._headers(), "Authorization": f"Bearer {token}"}
+
+    def mfa_factors(self, token: str) -> list[dict]:
+        r = self._client().get(f"{self.url}/auth/v1/factors",
+                               headers=self._as_user(token))
+        if r.status_code != 200:
+            # Older projects answer 404 here; the same information is
+            # on the user record, which every project has.
+            u = self._client().get(f"{self.url}/auth/v1/user",
+                                   headers=self._as_user(token))
+            if u.status_code != 200:
+                raise SignInFailed("factors could not be read")
+            return list(u.json().get("factors") or [])
+        body = r.json()
+        if isinstance(body, dict):
+            return list(body.get("all") or body.get("totp") or [])
+        return list(body or [])
+
+    def mfa_enroll(self, token: str, label: str = "") -> dict:
+        r = self._client().post(
+            f"{self.url}/auth/v1/factors",
+            headers=self._as_user(token),
+            json={"factor_type": "totp",
+                  "friendly_name": label or "Authenticator"},
+        )
+        if r.status_code not in (200, 201):
+            raise SignInFailed(_why(r, "enrolment was refused"))
+        return r.json()
+
+    def mfa_challenge(self, token: str, factor_id: str) -> str:
+        r = self._client().post(
+            f"{self.url}/auth/v1/factors/{factor_id}/challenge",
+            headers=self._as_user(token), json={},
+        )
+        if r.status_code not in (200, 201):
+            raise SignInFailed(_why(r, "the challenge was refused"))
+        return str(r.json().get("id") or "")
+
+    def mfa_verify(self, token: str, factor_id: str, challenge_id: str,
+                   code: str) -> Tokens:
+        r = self._client().post(
+            f"{self.url}/auth/v1/factors/{factor_id}/verify",
+            headers=self._as_user(token),
+            json={"challenge_id": challenge_id, "code": code},
+        )
+        if r.status_code != 200:
+            raise SignInFailed(_why(r, "that code was not accepted"))
+        # Verifying raises the session's assurance level, so it comes
+        # back with new tokens. Using the old ones afterwards would
+        # leave the person enrolled and still at the lower level.
+        return self._tokens(r.json())
+
+    def mfa_remove(self, token: str, factor_id: str) -> None:
+        r = self._client().request(
+            "DELETE", f"{self.url}/auth/v1/factors/{factor_id}",
+            headers=self._as_user(token),
+        )
+        if r.status_code not in (200, 204):
+            raise SignInFailed(_why(r, "it could not be removed"))
+
+
+def _why(r, fallback: str) -> str:
+    """What the auth service said, in its own words where it gave
+    any. "That code was not accepted" is true of a wrong code and of
+    a clock three minutes out, and only one of those is worth
+    retyping the code for."""
+    try:
+        body = r.json()
+    except Exception:
+        return fallback
+    said = (body.get("msg") or body.get("error_description")
+            or body.get("message") or body.get("error") or "")
+    return str(said).strip() or fallback
+
 
 def set_session(response, tokens: Tokens) -> None:
     common = dict(httponly=True, secure=secure_cookies(), samesite="lax",

@@ -522,12 +522,38 @@ def me(request: Request) -> JSONResponse:
         return JSONResponse(
             {"signed_in": True, "email": claims.email, "organisations": None,
              "detail": "the database is unreachable"})
+    # Suspended, or simply new?
+    #
+    # Both look identical from here -- no active membership, so no
+    # organisation -- and they need opposite screens. Somebody whose
+    # access was withdrawn was shown the "name your business" card,
+    # which is a product telling a dismissed employee to start a
+    # company. Asked separately, without status, so the one query
+    # that can tell them apart is the one that does.
+    suspended = False
+    if not orgs:
+        try:
+            from engine.db.supabase import database
+
+            with database().as_user(claims.user_id) as conn:
+                suspended = conn.execute(
+                    "select exists (select 1 from public.memberships"
+                    " where user_id = %s and status = 'suspended')",
+                    (claims.user_id,)).fetchone()[0]
+        except Exception:
+            pass
+
     # The id as well as the email. The screen needs it to say "this
     # one is mine" without the browser having to guess which
     # membership row is the signed-in person's.
-    return JSONResponse({"signed_in": True, "email": claims.email,
-                         "user_id": claims.user_id,
-                         "organisations": orgs})
+    out = {"signed_in": True, "email": claims.email,
+           "user_id": claims.user_id, "organisations": orgs}
+    if suspended:
+        out["suspended"] = True
+        out["note"] = (
+            "Your access to this business has been withdrawn. Ask an "
+            "owner if you think that is a mistake.")
+    return JSONResponse(out)
 
 
 @app.post("/api/organisation")
@@ -1688,6 +1714,81 @@ def record_detail(kind: str, code: str,
         "ok": True, "kind": kind, "code": head[1], "name": head[2],
         "documents": documents, "history": history, **extra,
     })
+
+
+async def _set_access(user_id: str, claims: Claims, *,
+                      status: str) -> JSONResponse:
+    """Withdraw somebody's access, or give it back.
+
+    Suspension rather than deletion. Deleting the membership takes
+    their name off every change they ever made -- the history would
+    say a figure moved and no longer say who moved it -- and
+    withdrawing access and erasing a record of what somebody did are
+    different things. The schema has had the status since the
+    beginning and nothing ever wrote it, so the only route was the
+    one that loses the history.
+
+    It bites at the next query rather than when a token expires,
+    because app.org_ids() filters on status and every policy in the
+    schema goes through it.
+    """
+    if str(user_id) == str(claims.user_id):
+        return JSONResponse(
+            {"ok": False,
+             "problems": ["You cannot change your own access. Ask "
+                          "another owner -- this is what stops a "
+                          "business locking itself out of its own "
+                          "account."]}, 400)
+    try:
+        with _ops(claims) as conn:
+            there = conn.execute(
+                "select status, coalesce(email, '') from"
+                " public.memberships where user_id = %s",
+                (user_id,)).fetchone()
+            if there is None:
+                return JSONResponse(
+                    {"ok": False,
+                     "problems": ["Nobody here has that account."]}, 404)
+            if there[0] == status:
+                return JSONResponse({"ok": True, "status": status,
+                                     "email": there[1],
+                                     "changed": False})
+            changed = conn.execute(
+                "update public.memberships set status = %s"
+                " where user_id = %s returning coalesce(email, '')",
+                (status, user_id)).fetchone()
+            if changed is None:
+                return JSONResponse(
+                    {"ok": False,
+                     "problems": ["Only an owner can change who has "
+                                  "access."]}, 403)
+    except Exception as exc:
+        text = str(exc)
+        if "last owner" in text:
+            # Raised by app.keep_one_owner. Said in its own words
+            # rather than wrapped in "nothing was recorded", because
+            # it is a refusal somebody can act on.
+            return JSONResponse(
+                {"ok": False,
+                 "problems": [text.split("CONTEXT:")[0].strip()
+                              .replace("\n", " ")]}, 400)
+        return _op_error(exc)
+    return JSONResponse({"ok": True, "status": status,
+                         "email": changed[0], "changed": True})
+
+
+@app.post("/api/member/{user_id}/suspend")
+async def suspend_member(user_id: str,
+                         claims: Claims = Depends(require)) -> JSONResponse:
+    """Somebody has left. Their access goes, their history stays."""
+    return await _set_access(user_id, claims, status="suspended")
+
+
+@app.post("/api/member/{user_id}/restore")
+async def restore_member(user_id: str,
+                         claims: Claims = Depends(require)) -> JSONResponse:
+    """They are back, or it was a mistake."""
+    return await _set_access(user_id, claims, status="active")
 
 
 @app.post("/api/member/{user_id}")
@@ -3091,13 +3192,24 @@ async def change_member(user_id: str, request: Request,
 
 
 @app.delete("/api/users/{user_id}")
-def remove_member(user_id: str,
+def remove_member(user_id: str, forget: bool = False,
                   claims: Claims = Depends(require)) -> JSONResponse:
-    """Take somebody out of this organisation.
+    """Take somebody out of this organisation, history and all.
 
-    Their account survives; only the membership goes. Nothing they
-    wrote is removed, because a ledger that loses rows when a person
-    leaves is not a ledger.
+    The docstring here used to say "nothing they wrote is removed,
+    because a ledger that loses rows when a person leaves is not a
+    ledger" -- true of the rows and not of the names on them. The
+    membership is where the email lives, because auth.users is not
+    readable by a tenant, so deleting it turns every change that
+    person ever made into "(unknown)" on the history screen. The
+    ledger keeps its rows and loses who wrote them, which is the
+    half that matters in a review.
+
+    So this refuses by default and points at suspension, which
+    withdraws access and keeps the name. `?forget=yes` still does
+    it, because a person asking to be forgotten is a request a
+    business has to be able to carry out -- and then it says
+    plainly what was lost.
     """
     from engine.db.supabase import database
 
@@ -3107,15 +3219,44 @@ def remove_member(user_id: str,
              "error": "You cannot remove yourself. Ask another owner."}, 400)
 
     with database().as_user(claims.user_id) as conn:
-        got = conn.execute(
-            "delete from public.memberships where user_id = %s"
-            " returning role", (user_id,),
-        ).fetchone()
+        there = conn.execute(
+            "select role, coalesce(email, '') from public.memberships"
+            " where user_id = %s", (user_id,)).fetchone()
+        if there is None:
+            return JSONResponse(
+                {"ok": False, "error": "Nobody here has that account."},
+                404)
+        if not forget:
+            marks = conn.execute(
+                "select count(*) from public.record_changes"
+                " where changed_by = %s", (user_id,)).fetchone()[0]
+            return JSONResponse(
+                {"ok": False,
+                 "error":
+                     (f"Withdraw their access instead. Removing the "
+                      f"membership takes their name off "
+                      f"{marks} change{'' if marks == 1 else 's'} in the "
+                      f"history, which is the half of it a review "
+                      f"needs. Suspending them stops the access and "
+                      f"keeps the record."),
+                 "suspend": f"/api/member/{user_id}/suspend",
+                 "marks": marks}, 409)
+        try:
+            got = conn.execute(
+                "delete from public.memberships where user_id = %s"
+                " returning role", (user_id,)).fetchone()
+        except Exception as exc:
+            if "last owner" in str(exc):
+                return JSONResponse(
+                    {"ok": False,
+                     "error": str(exc).split("CONTEXT:")[0].strip()
+                     .replace("\n", " ")}, 400)
+            raise
     if not got:
         return JSONResponse(
             {"ok": False,
              "error": "That person was not removed. Only an owner can."}, 403)
-    return JSONResponse({"ok": True, "was": got[0]})
+    return JSONResponse({"ok": True, "was": got[0], "forgotten": True})
 
 
 # ──────────────────────────────────────────────── adding one record
@@ -4060,6 +4201,208 @@ async def link_reagents(machine_key: str, request: Request,
         return _op_error(exc)
     return JSONResponse({"ok": True, "machine": machine_key,
                          "reagents": sorted(ids)})
+
+
+# ──────────────────────────────────────────────────── two factors
+#
+# TOTP, which Supabase enables on every project at no cost. The
+# factor belongs to the person, not to the business, so every call
+# here acts as them with their own access token -- the service key
+# could enrol a factor on somebody else's account and must not be
+# anywhere near this.
+#
+# Not SSO. SAML needs a Supabase plan this project is not on, and a
+# half-built sign-in is worse than an honest "not yet": see
+# /api/access-controls, which says what is on and what is not
+# rather than leaving somebody to find out by trying.
+
+
+@app.get("/api/mfa")
+def mfa_state(request: Request,
+              claims: Claims = Depends(require)) -> JSONResponse:
+    """Whether this person has a second factor, and which."""
+    token = request.cookies.get(session.ACCESS, "")
+    if not token:
+        return JSONResponse({"ok": True, "factors": [], "on": False})
+    a = auth()
+    if not a.configured:
+        return JSONResponse(
+            {"ok": True, "factors": [], "on": False,
+             "note": "Sign-in is not configured here."})
+    try:
+        factors = a.mfa_factors(token)
+    except Exception:
+        return JSONResponse(
+            {"ok": True, "factors": [], "on": False,
+             "note": "Two-factor could not be read just now."})
+    live = [f for f in factors if f.get("status") == "verified"]
+    return JSONResponse({
+        "ok": True, "on": bool(live),
+        "factors": [{"id": f.get("id"), "name": f.get("friendly_name") or "",
+                     "status": f.get("status")} for f in factors],
+    })
+
+
+@app.post("/api/mfa/enroll")
+async def mfa_enroll(request: Request,
+                     claims: Claims = Depends(require)) -> JSONResponse:
+    """Start adding a second factor.
+
+    Returns the secret and a QR code. The factor is not active yet
+    and will not be until a code from the person's own phone has
+    been accepted -- an enrolment that activated on creation would
+    lock out anybody whose scan silently failed.
+    """
+    import io
+
+    token = request.cookies.get(session.ACCESS, "")
+    a = auth()
+    if not token or not a.configured:
+        return JSONResponse(
+            {"ok": False, "error": "Sign in again first."}, 401)
+    try:
+        # One unverified factor at a time. Opening the screen twice
+        # otherwise leaves a trail of half-enrolled factors, and
+        # Supabase refuses the next enrolment on the friendly name.
+        for f in a.mfa_factors(token):
+            if f.get("status") != "verified" and f.get("id"):
+                try:
+                    a.mfa_remove(token, str(f["id"]))
+                except Exception:
+                    pass
+        made = a.mfa_enroll(token, "Authenticator")
+    except session.SignInFailed as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, 400)
+
+    totp = made.get("totp") or {}
+    uri = totp.get("uri") or ""
+    secret = totp.get("secret") or ""
+    qr = ""
+    if uri:
+        try:
+            import segno
+
+            out = io.BytesIO()
+            segno.make(uri, error="m").save(out, kind="svg", scale=4,
+                                            border=2, xmldecl=False)
+            qr = out.getvalue().decode()
+        except Exception:
+            # The secret is still typeable, so a QR that could not be
+            # drawn is a worse screen and not a broken one.
+            qr = ""
+    return JSONResponse({
+        "ok": True, "factor_id": made.get("id"), "secret": secret,
+        "uri": uri, "qr": qr,
+        # Grouped, because somebody typing it into a phone needs it
+        # in fours and a thirty-two character run is how a digit
+        # goes missing.
+        "typed": " ".join(secret[i:i + 4] for i in range(0, len(secret), 4)),
+    })
+
+
+@app.post("/api/mfa/verify")
+async def mfa_verify(request: Request,
+                     claims: Claims = Depends(require)) -> JSONResponse:
+    """Prove the code works, and only then switch it on."""
+    token = request.cookies.get(session.ACCESS, "")
+    a = auth()
+    if not token or not a.configured:
+        return JSONResponse(
+            {"ok": False, "error": "Sign in again first."}, 401)
+    b = await request.json()
+    factor = str(b.get("factor_id", "") or "").strip()
+    code = str(b.get("code", "") or "").strip().replace(" ", "")
+    if not factor or not code:
+        return JSONResponse(
+            {"ok": False,
+             "error": "Enter the six digits from your app."}, 400)
+    try:
+        challenge = a.mfa_challenge(token, factor)
+        tokens = a.mfa_verify(token, factor, challenge, code)
+    except session.SignInFailed as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, 400)
+    r = JSONResponse({"ok": True, "on": True})
+    # The session's assurance level has gone up, so it comes back
+    # with new tokens. Keeping the old ones would leave the person
+    # enrolled and still signed in at the lower level.
+    session.set_session(r, tokens)
+    return r
+
+
+@app.delete("/api/mfa/{factor_id}")
+def mfa_remove(factor_id: str, request: Request,
+               claims: Claims = Depends(require)) -> JSONResponse:
+    """Take it off. Only your own, which is what the token decides."""
+    token = request.cookies.get(session.ACCESS, "")
+    a = auth()
+    if not token or not a.configured:
+        return JSONResponse(
+            {"ok": False, "error": "Sign in again first."}, 401)
+    try:
+        a.mfa_remove(token, factor_id)
+    except session.SignInFailed as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, 400)
+    return JSONResponse({"ok": True, "on": False})
+
+
+@app.get("/api/access-controls")
+def access_controls(claims: Claims = Depends(require)) -> JSONResponse:
+    """What this product does about access, and what it does not.
+
+    Written down rather than left to be discovered. A customer's
+    security review asks these questions in this order, and the
+    answers to two of them are "no" -- which is a fine answer and a
+    terrible surprise.
+    """
+    return JSONResponse({"ok": True, "controls": [
+        {"id": "roles", "state": "on",
+         "what": "Four roles, and branch-level visibility inside them",
+         "detail": "Every rule is a policy in the database rather "
+                   "than a check in the application, so a query that "
+                   "forgets to filter still cannot read another "
+                   "business's rows."},
+        {"id": "suspend", "state": "on",
+         "what": "Access withdrawn without losing the history",
+         "detail": "It takes effect at the next query rather than "
+                   "when a token expires. The person keeps their name "
+                   "on everything they did, which is what a review "
+                   "needs."},
+        {"id": "audit", "state": "on",
+         "what": "Every change that reaches a decision, and every "
+                 "sign-in",
+         "detail": "Nobody can edit or delete it \u2014 not an owner, "
+                   "and not whoever is running the server. Sign-in "
+                   "addresses are truncated to a network."},
+        {"id": "approvals", "state": "on",
+         "what": "A second person for the actions that lose money "
+                 "quietly",
+         "detail": "The checker cannot be the maker, and that is a "
+                   "check constraint rather than a convention."},
+        {"id": "mfa", "state": "on",
+         "what": "Two-factor sign-in, per person",
+         "detail": "Time-based codes from an authenticator app. An "
+                   "owner can see who has it on; nothing yet "
+                   "compels it."},
+        {"id": "mfa_required", "state": "off",
+         "what": "Requiring two-factor for everybody",
+         "detail": "Enforcing it needs the sign-in service to refuse "
+                   "a session below the higher assurance level, which "
+                   "is a project-level setting rather than something "
+                   "this application can decide. An owner can see who "
+                   "has not set it up and ask them."},
+        {"id": "sso", "state": "off",
+         "what": "Single sign-on (SAML)",
+         "detail": "Supabase offers it on a plan this project is not "
+                   "on. Nothing here half-implements it: a sign-in "
+                   "that looks like SSO and is not is worse than "
+                   "saying no."},
+        {"id": "ip_allowlist", "state": "off",
+         "what": "Restricting sign-in by address",
+         "detail": "Not built. Sign-ins are recorded with a "
+                   "truncated address, so an unexpected one can be "
+                   "noticed after the fact rather than stopped "
+                   "before it."},
+    ]})
 
 
 @app.get("/api/export.xlsx")
