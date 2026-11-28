@@ -1474,6 +1474,215 @@ async def reopen_check(request: Request,
     return _settle_check(claims, str(b.get("code", "")), None)
 
 
+@app.get("/api/detail/{kind}/{code}")
+def record_detail(kind: str, code: str,
+                  claims: Claims = Depends(require)) -> JSONResponse:
+    """One customer or supplier, with the documents behind them.
+
+    The grid answers "who owes the most". This answers the question
+    somebody asks next, on the phone to that customer: what are
+    these invoices, when were they raised, what have they paid, and
+    who changed their credit limit.
+    """
+    kind = (kind or "").strip().lower()
+    code = (code or "").strip().upper()
+    if kind not in ("customer", "supplier"):
+        raise HTTPException(404, f"There is no {kind} detail.")
+
+    try:
+        with _ops(claims) as conn:
+            table = "customers" if kind == "customer" else "suppliers"
+            head = conn.execute(
+                f"select id, code, name from public.{table}"
+                f" where upper(code) = %s", (code,)).fetchone()
+            if not head:
+                return JSONResponse(
+                    {"ok": False,
+                     "error": f"There is no {kind} {code} here."}, 404)
+
+            documents, extra = [], {}
+            if kind == "customer":
+                documents = [
+                    {"ref": r[0], "on": r[1].isoformat() if r[1] else None,
+                     "due": r[2].isoformat() if r[2] else None,
+                     "amount": float(r[3]), "paid": float(r[4]),
+                     "outstanding": float(r[5])}
+                    for r in conn.execute(
+                        "select invoice_no, invoice_date, due_date,"
+                        "       amount, paid, outstanding"
+                        "  from public.invoice_settlement"
+                        " where customer_id = %s"
+                        " order by due_date desc nulls last limit 40",
+                        (head[0],)).fetchall()
+                ]
+                account = conn.execute(
+                    "select outstanding, received, unallocated"
+                    "  from public.customer_account where customer_id = %s",
+                    (head[0],)).fetchone()
+                if account:
+                    extra = {"outstanding": float(account[0]),
+                             "received": float(account[1]),
+                             "on_account": float(account[2])}
+                extra["payments"] = [
+                    {"on": r[0].isoformat() if r[0] else None,
+                     "amount": float(r[1]), "method": r[2] or "",
+                     "reference": r[3] or ""}
+                    for r in conn.execute(
+                        "select received_on, amount, method, reference"
+                        "  from public.payments where customer_id = %s"
+                        " order by received_on desc limit 20",
+                        (head[0],)).fetchall()
+                ]
+            else:
+                documents = [
+                    {"ref": r[0], "on": r[1].isoformat() if r[1] else None,
+                     "due": r[2].isoformat() if r[2] else None,
+                     "amount": float(r[3]), "paid": 0.0,
+                     "outstanding": float(r[4])}
+                    for r in conn.execute(
+                        "select po.po_number, po.ordered_at,"
+                        "       po.expected_at,"
+                        "       sum(pl.qty * pl.unit_price),"
+                        "       sum(o.outstanding * pl.unit_price)"
+                        "  from public.purchase_orders po"
+                        "  join public.po_lines pl on pl.po_id = po.id"
+                        "  left join public.po_outstanding o"
+                        "    on o.po_line_id = pl.id"
+                        " where po.supplier_id = %s"
+                        " group by po.po_number, po.ordered_at,"
+                        "          po.expected_at"
+                        " order by po.ordered_at desc nulls last limit 40",
+                        (head[0],)).fetchall()
+                ]
+                extra["shipments"] = [
+                    {"reference": r[0], "status": r[1],
+                     "eta": r[2].isoformat() if r[2] else None}
+                    for r in conn.execute(
+                        "select reference, status, eta"
+                        "  from public.shipments where supplier_id = %s"
+                        " order by coalesce(eta, etd) desc nulls last"
+                        " limit 20", (head[0],)).fetchall()
+                ]
+
+            # And what somebody has typed over on the record itself,
+            # which is the half of the story the documents never
+            # carry -- a credit limit raised the week before the
+            # order that went unpaid.
+            history = [
+                {"at": r[0].isoformat(), "field": r[1], "was": r[2],
+                 "became": r[3], "who": r[4]}
+                for r in conn.execute(
+                    "select changed_at, field, was, became,"
+                    "       changed_by_email"
+                    "  from public.record_history"
+                    " where table_name = %s and upper(record_label) = %s"
+                    " order by changed_at desc limit 20",
+                    (table, code)).fetchall()
+            ]
+    except Exception as exc:
+        return _op_error(exc)
+    return JSONResponse({
+        "ok": True, "kind": kind, "code": head[1], "name": head[2],
+        "documents": documents, "history": history, **extra,
+    })
+
+
+@app.post("/api/member/{user_id}")
+async def change_access(user_id: str, request: Request,
+                        claims: Claims = Depends(require)) -> JSONResponse:
+    """What somebody may open, and which branches they may see.
+
+    The People screen showed both and gave no way to change either,
+    so an owner who had invited a storekeeper to the wrong branch
+    had the fact in front of them and a SQL console for a remedy.
+
+    An owner cannot change their own membership. That is the
+    policy's rule and it is the right one: an owner who can demote
+    themselves can lock the business out of its own account with
+    one mis-click, and there is nobody left who can put it back.
+    """
+    body = await request.json()
+    role = str(body.get("role", "") or "").strip().lower() or None
+    locations = body.get("locations")
+    if locations is not None and not isinstance(locations, list):
+        locations = None
+
+    if role is None and locations is None:
+        return JSONResponse(
+            {"ok": False,
+             "problems": ["Say what to change: a role, the branches, "
+                          "or both."]}, 400)
+    if role is not None and role not in ROLES:
+        return JSONResponse(
+            {"ok": False,
+             "problems": [f"{role} is not a role here. The roles are "
+                          f"{', '.join(sorted(ROLES))}."]}, 400)
+    if str(user_id) == str(claims.user_id):
+        return JSONResponse(
+            {"ok": False,
+             "problems": ["You cannot change your own access. Ask "
+                          "another owner -- this is what stops a "
+                          "business locking itself out of its own "
+                          "account."]}, 400)
+
+    try:
+        with _ops(claims) as conn:
+            org = conn.execute(
+                "select id from public.organisations"
+                " order by created_at limit 1").fetchone()
+            if not org:
+                return JSONResponse(
+                    {"ok": False,
+                     "problems": ["Name your business first."]}, 409)
+
+            there = conn.execute(
+                "select 1 from public.memberships where org_id = %s"
+                "   and user_id = %s", (org[0], user_id)).fetchone()
+            if not there:
+                return JSONResponse(
+                    {"ok": False,
+                     "problems": ["That person is not in this "
+                                  "business."]}, 404)
+
+            if locations is not None:
+                # Every branch named has to be one of ours. A uuid
+                # from somewhere else would be stored and silently
+                # match nothing, which reads as access granted and
+                # behaves as access removed.
+                wanted = [str(x) for x in locations]
+                if wanted:
+                    found = conn.execute(
+                        "select id from public.locations"
+                        " where org_id = %s and id = any(%s::uuid[])",
+                        (org[0], wanted)).fetchall()
+                    if len(found) != len(set(wanted)):
+                        return JSONResponse(
+                            {"ok": False,
+                             "problems": ["One of those is not a branch "
+                                          "of this business."]}, 400)
+
+            sets, args = [], []
+            if role is not None:
+                sets.append("role = %s")
+                args.append(role)
+            if locations is not None:
+                sets.append("location_ids = %s::uuid[]")
+                args.append([str(x) for x in locations])
+            args += [org[0], user_id]
+            done = conn.execute(
+                f"update public.memberships set {', '.join(sets)}"
+                f" where org_id = %s and user_id = %s returning user_id",
+                tuple(args)).fetchone()
+            if not done:
+                return JSONResponse(
+                    {"ok": False,
+                     "problems": ["Only an owner can change somebody's "
+                                  "access."]}, 403)
+    except Exception as exc:
+        return _op_error(exc)
+    return JSONResponse({"ok": True, "user_id": str(user_id)})
+
+
 @app.get("/api/stocktake")
 def list_stocktakes(claims: Claims = Depends(require)) -> JSONResponse:
     """Counts in progress, and the recent ones."""

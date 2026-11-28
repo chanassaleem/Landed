@@ -3178,3 +3178,24 @@ td.unsure.can-edit:hover {
   outline: 2px solid var(--focus);
   outline-offset: 1px;
 }
+
+/* Which branches a member may see. Checkboxes rather than a
+   multi-select: the state that matters most is none ticked, which
+   means every branch, and an empty multi-select reads as nothing
+   chosen rather than as no restriction. */
+.change-where {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+
+.change-where label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+
+.change-where .dim { font-size: 12px; color: var(--text-3); }

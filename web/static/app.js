@@ -256,6 +256,14 @@ const VIEWS = [
   { sep: true },
   { id: 'receiving', label: 'Receiving' },
   { id: 'stocktake', label: 'Stocktake' },
+  /* Who is in the business and what they can open. Built by
+     platform.js rather than from markup in the page, which is why
+     it is routed below rather than being a section in index.html.
+     It had a rail entry and an href and was not reachable by that
+     address at all: clicking the rail called the renderer directly,
+     so a bookmark, a Back button or anything typed went to Today
+     instead -- the same fault the router was written to fix. */
+  { id: 'people',    label: 'People' },
   { id: 'import',    label: 'Import' },
   { id: 'settings',  label: 'Settings' },
 ];
@@ -334,6 +342,9 @@ function go(view) {
   if (view === 'import') renderModel();
   if (view === 'receiving') wireReceiving();
   if (view === 'stocktake') wireStocktake();
+  if (view === 'people' && window.LANDED_PLATFORM) {
+    window.LANDED_PLATFORM.renderPeople();
+  }
   $('main').scrollTop = 0;
   /* Only when the address does not already say so. go() is called
      both by the router, which is reacting to the address, and by a
@@ -1849,7 +1860,7 @@ async function boot() {
    from this one the day somebody changed a country. */
 window.LANDED = {
   $, el, go, icon, ICON, empty, money, qty, pct, months, said, plural,
-  GROUPING,
+  GROUPING, openRecord,
   openDetail, closeDetail,
   get data() { return S.data; },
 };
@@ -3248,4 +3259,122 @@ function drawCount(host, d) {
   }
 
   host.append(form);
+}
+
+/* ------------------------------------ a customer or a supplier, opened
+   The grid answers "who owes the most". This answers the question
+   somebody asks next, on the phone to that customer: what are these
+   invoices, when were they raised, what have they paid, and who
+   moved their credit limit the week before the order that went
+   unpaid. */
+
+async function openRecord(kind, row) {
+  const code = row.code || row.supplier_code || '';
+  if (!code) return;
+  const d = $('detail');
+  if (!d) return;
+  d.hidden = false;
+  $('detail-title').textContent = row.name || code;
+  $('detail-sub').textContent = `${said(kind)} · ${code}`;
+  const body = $('detail-body');
+  body.textContent = '';
+  body.append(el('p', 'loading', 'Reading…'));
+
+  let got;
+  try {
+    const r = await fetch(`/api/detail/${kind}/${encodeURIComponent(code)}`);
+    const text = await r.text();
+    got = text ? JSON.parse(text) : {};
+    if (!r.ok || got.ok === false) {
+      body.textContent = '';
+      body.append(empty('That could not be read',
+        got.error || `The server answered ${r.status}.`));
+      return;
+    }
+  } catch (e) {
+    body.textContent = '';
+    body.append(empty('That could not be read',
+      'The server did not answer.'));
+    return;
+  }
+
+  body.textContent = '';
+
+  if (kind === 'customer') {
+    body.append(block('Position', [
+      fact('Outstanding', money(got.outstanding || 0)),
+      fact('Received', money(got.received || 0)),
+      /* Money paid that is not against an invoice. Ordinary, and
+         the figure a collections call turns on: ringing somebody
+         who is already in credit is how a good customer is lost. */
+      fact('On account', got.on_account
+        ? money(got.on_account) : '—'),
+    ]));
+  }
+
+  const docs = got.documents || [];
+  if (docs.length) {
+    const open_ = docs.filter((x) => x.outstanding > 0);
+    body.append(el('p', 'fact-head',
+      kind === 'customer' ? 'Invoices' : 'Orders'));
+    /* The open ones first, and only twelve of them. A drawer is for
+       answering a question, not for being a second grid. */
+    [...open_, ...docs.filter((x) => x.outstanding <= 0)]
+      .slice(0, 12).forEach((x) => {
+        const f = el('div', 'fact said');
+        f.append(el('span', null,
+          `${x.ref}${x.due ? `  due ${x.due}` : ''}`));
+        const n = el('span', null, x.outstanding > 0
+          ? money(x.outstanding) : 'settled');
+        n.style.fontFamily = 'var(--mono)';
+        if (x.outstanding <= 0) n.style.color = 'var(--text-3)';
+        f.append(n);
+        body.append(f);
+      });
+    if (docs.length > 12) {
+      body.append(el('p', 'drop-sub',
+        `${docs.length - 12} older, not shown.`));
+    }
+  }
+
+  (got.payments || []).length && body.append(el('p', 'fact-head', 'Paid'));
+  (got.payments || []).slice(0, 8).forEach((p) => {
+    const f = el('div', 'fact said');
+    f.append(el('span', null,
+      `${p.on}${p.reference ? `  ${p.reference}` : ''}`));
+    const n = el('span', null, money(p.amount));
+    n.style.fontFamily = 'var(--mono)';
+    f.append(n);
+    body.append(f);
+  });
+
+  (got.shipments || []).length
+    && body.append(el('p', 'fact-head', 'Shipments'));
+  (got.shipments || []).slice(0, 8).forEach((s) => {
+    body.append(fact(s.reference,
+      `${said(s.status)}${s.eta ? `, due ${s.eta}` : ''}`, true));
+  });
+
+  const hist = got.history || [];
+  if (hist.length) {
+    body.append(el('p', 'fact-head', 'Typed over'));
+    hist.slice(0, 8).forEach((h) => {
+      const f = el('div', 'fact said');
+      f.append(el('span', null,
+        `${h.at.slice(0, 10)}  ${said(h.field)}`));
+      const to = el('span', null,
+        `${plainly(h.was)} → ${plainly(h.became)}`);
+      to.style.fontFamily = 'var(--mono)';
+      f.append(to);
+      f.title = `Changed by ${h.who}`;
+      body.append(f);
+    });
+  }
+
+  if (!docs.length && !hist.length) {
+    body.append(empty('Nothing recorded yet',
+      kind === 'customer'
+        ? 'No invoices and no payments against them.'
+        : 'No orders and no shipments against them.'));
+  }
 }

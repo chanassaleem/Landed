@@ -344,3 +344,124 @@ def test_an_unknown_role_is_refused_before_the_database_sees_it(api):
                     json={"role": "superuser"})
     assert r.status_code == 400
     assert "Role has to be" in " ".join(r.json()["problems"])
+
+
+# ------------------------------------------- changing somebody's access
+#
+# The screen showed which branches a member could see and gave no way
+# to change them. So an owner who had invited a storekeeper to the
+# wrong branch, or who had opened a new one, had the fact in front of
+# them and the only remedy was a SQL console.
+#
+# The policy already allowed it: mem_update lets an owner change any
+# membership but their own, which is what stops an owner demoting
+# themselves out of their own business. What was missing was a way to
+# ask.
+
+
+def another_member(schema, api, role="staff", locations=None):
+    """A second person in the business, so there is somebody to change.
+
+    Written as the table owner, not as the signed-in tenant: a
+    tenant cannot insert into auth.users, and in life the row is put
+    there by Supabase when the invite is accepted.
+    """
+    _client, org, _loc = api
+    who = uuid.uuid4()
+    schema.execute("insert into auth.users (id, email) values (%s,%s)",
+                   (who, f"{who}@people.test"))
+    schema.execute(
+        "insert into public.memberships (org_id, user_id, role,"
+        " location_ids, status, email)"
+        " values (%s,%s,%s,%s,'active',%s)",
+        (org, who, role, locations or [], f"{who}@people.test"))
+    return str(who)
+
+
+def member(client, user_id):
+    for m in client.get("/api/users").json()["members"]:
+        if m["user_id"] == user_id:
+            return m
+    return None
+
+
+def test_a_members_branches_can_be_changed(schema, api):
+    client, _org, loc = api
+    who = another_member(schema, api)
+    assert member(client, who)["locations"] == []
+    r = client.post(f"/api/member/{who}", json={"locations": [loc]})
+    assert r.status_code == 200, r.text[:300]
+    assert member(client, who)["locations"] == [loc]
+
+
+def test_a_members_role_can_be_changed(schema, api):
+    client, _org, _loc = api
+    who = another_member(schema, api)
+    r = client.post(f"/api/member/{who}", json={"role": "manager"})
+    assert r.status_code == 200, r.text[:300]
+    assert member(client, who)["role"] == "manager"
+
+
+def test_every_branch_is_said_as_no_branches_at_all(schema, api):
+    """An empty list means every branch -- that is what the read
+    policy does with it -- and the screen has to be able to set it
+    back, or opening somebody up is a one-way door."""
+    client, _org, loc = api
+    who = another_member(schema, api, locations=[loc])
+    assert member(client, who)["locations"] == [loc]
+    r = client.post(f"/api/member/{who}", json={"locations": []})
+    assert r.status_code == 200, r.text[:300]
+    assert member(client, who)["locations"] == []
+
+
+def test_a_branch_of_another_business_is_refused(schema, api):
+    client, _org, _loc = api
+    who = another_member(schema, api)
+    r = client.post(f"/api/member/{who}",
+                    json={"locations": [str(uuid.uuid4())]})
+    assert r.status_code == 400
+    said = " ".join(r.json().get("problems")
+                    or [r.json().get("error", "")]).lower()
+    assert "branch" in said
+
+
+def test_a_role_that_does_not_exist_is_refused(schema, api):
+    client, _org, _loc = api
+    who = another_member(schema, api)
+    r = client.post(f"/api/member/{who}", json={"role": "emperor"})
+    assert r.status_code == 400
+
+
+def test_an_owner_cannot_change_their_own_access(api):
+    """The policy's rule, and the reason for it: an owner who can
+    demote themselves can lock the business out of its own account
+    with one mis-click."""
+    client, _org, _loc = api
+    r = client.post(f"/api/member/{OWNER}", json={"role": "staff"})
+    assert r.status_code in (400, 403, 404)
+    assert member(client, str(OWNER))["role"] == "owner"
+
+
+def test_somebody_who_is_not_a_member_is_refused(api):
+    client, _org, _loc = api
+    r = client.post(f"/api/member/{uuid.uuid4()}", json={"role": "staff"})
+    assert r.status_code in (400, 404)
+
+
+def test_changing_nothing_is_refused_rather_than_silently_fine(
+        schema, api):
+    client, _org, _loc = api
+    who = another_member(schema, api)
+    r = client.post(f"/api/member/{who}", json={})
+    assert r.status_code == 400
+
+
+def test_the_change_is_recorded_in_the_history(schema, api):
+    """Who can see what is exactly the kind of change somebody asks
+    about six months later."""
+    client, _org, loc = api
+    who = another_member(schema, api)
+    client.post(f"/api/member/{who}", json={"role": "manager"})
+    rows = client.get("/api/history").json()["rows"]
+    assert any(r["kind"] == "memberships" and r["field"] == "role"
+               and r["became"] == "manager" for r in rows), rows[:3]

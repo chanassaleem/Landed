@@ -440,6 +440,10 @@
       notes: ['note'],
     },
     customers: {
+      /* A customer row opens, the way a stock line does: the grid
+         answers who owes the most, and the drawer answers what
+         somebody asks next on the phone to them. */
+      opens: 'customer',
       views: [
         { id: 'all', label: 'Everything',
           blurb: 'Everyone you deal with.' },
@@ -470,6 +474,21 @@
         ['over_limit', 'Over their limit', 'num'],
         ['outstanding', 'Owed in total', 'money'],
       ],
+      /* Suppliers were counted on a tile and listed nowhere, so
+         the only way to see one was to count it. They open the
+         same way a customer does: their orders, their shipments
+         and what somebody has typed over on them. */
+      panels: [{
+        key: 'suppliers',
+        kind: 'list',
+        title: 'Who you buy from',
+        cols: [
+          ['code', 'Code', 'text'],
+          ['name', 'Supplier', 'text'],
+          ['contacts', 'Contacts', 'num'],
+        ],
+        opens: 'supplier',
+      }],
       /* The one row that should never be a surprise. */
       flag: (r) => (r.over_limit ? 'flagged' : ''),
     },
@@ -1274,13 +1293,19 @@
     (spec.panels || []).forEach((pan) => {
       const found = data[pan.key] || [];
       if (!found.length) return;
-      const wrap = el('div', 'panel exceptions');
+      /* Two kinds of panel. An exception panel is a list of things
+         to deal with and says how many; a plain list is just the
+         records, and "3 to deal with" over the people you buy from
+         reads as three problems. */
+      const plain = pan.kind === 'list';
+      const wrap = el('div', `panel${plain ? '' : ' exceptions'}`);
       const head = el('div', 'section-head');
       const live = found.filter((r) => !r.expected);
       head.append(el('h3', null, pan.title));
-      head.append(el('span', 'asof', live.length
-        ? `${live.length} to deal with`
-        : 'nothing needing attention'));
+      head.append(el('span', 'asof', plain
+        ? `${found.length}`
+        : live.length ? `${live.length} to deal with`
+          : 'nothing needing attention'));
       wrap.append(head);
       const t = el('table');
       const thead = el('thead');
@@ -1289,6 +1314,7 @@
         hr.append(el('th', fmt === 'money' || fmt === 'num' ? 'num' : '',
           label));
       });
+      if (pan.opens) hr.append(el('th', 'act-cell'));
       if (pan.act && window.LANDED_RECORDS) hr.append(el('th', 'act-cell'));
       thead.append(hr);
       t.append(thead);
@@ -1309,6 +1335,14 @@
          * with the record already named and locked, which is also
          * how a correction stops being filed against the wrong line.
          */
+        if (pan.opens) {
+          const cell = el('td', 'act-cell');
+          const b = el('button', 'grid-open', 'Open');
+          b.type = 'button';
+          b.addEventListener('click', () => L.openRecord(pan.opens, r));
+          cell.append(b);
+          tr.append(cell);
+        }
         if (pan.act && window.LANDED_RECORDS) {
           const cell = el('td', 'act-cell');
           const b = el('button', 'btn', pan.act.label);
@@ -1402,7 +1436,12 @@
            a line's movements and offers the four operations that write
            to the ledger. A customer or a payroll row has neither. */
         onOpen: spec.opens
-          ? (row) => L.openDetail(row, null)
+          /* true means a stock line, which has its own drawer of
+             movements and operations. A string names a kind of
+             record whose drawer is built from its documents. */
+          ? (row) => (spec.opens === true
+            ? L.openDetail(row, null)
+            : L.openRecord(spec.opens, row))
           /* Or, where the module says so, the screen that fixes this
              row. A check reading "demand history for items that are
              not in the stock file" leaves somebody to work out which
@@ -1718,15 +1757,60 @@
         sel.append(o);
       });
       sel.value = m.role;
+
+      /* Which branches they may see, which the screen showed and
+         could not change. An owner who had asked somebody in
+         against the wrong branch had the fact in front of them and
+         a SQL console for a remedy.
+
+         Checkboxes rather than a multi-select, because the
+         important state here is "none ticked", which means every
+         branch -- and a multi-select with nothing highlighted
+         reads as nothing chosen rather than as no restriction. */
+      const where = el('div', 'change-where');
+      const boxes = [];
+      Object.entries(d.branches || {}).forEach(([id, b]) => {
+        const lab = el('label');
+        const box = el('input');
+        box.type = 'checkbox';
+        box.value = id;
+        box.checked = (m.locations || []).includes(id);
+        boxes.push(box);
+        lab.append(box);
+        lab.append(el('span', '', b.code || '?'));
+        where.append(lab);
+      });
+      const everywhere = el('span', 'dim', '');
+      const sayWhere = () => {
+        everywhere.textContent = boxes.some((b) => b.checked)
+          ? '' : 'Every branch';
+      };
+      boxes.forEach((b) => b.addEventListener('change', sayWhere));
+      sayWhere();
+      where.append(everywhere);
+
       const save = el('button', '', 'Change');
       save.type = 'button';
       save.addEventListener('click', async () => {
         save.disabled = true;
-        await fetch(`/api/users/${m.user_id}/role`, {
+        /* One call for both, so a role change and a branch change
+           cannot half-apply and leave somebody with the new role
+           and the old branches. */
+        const res = await fetch(`/api/member/${m.user_id}`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ role: sel.value }),
+          body: JSON.stringify({
+            role: sel.value,
+            locations: boxes.filter((b) => b.checked).map((b) => b.value),
+          }),
         });
+        if (!res.ok) {
+          const d_ = await res.json().catch(() => ({}));
+          window.alert((d_.problems || [d_.error
+            || 'That change was refused.']).join(' '));
+          save.disabled = false;
+          return;
+        }
         renderPeople();
       });
       const drop = el('button', '', 'Remove');
@@ -1737,6 +1821,7 @@
         renderPeople();
       });
       row.append(sel);
+      row.append(where);
       row.append(save);
       row.append(drop);
       list.append(row);
