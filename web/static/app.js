@@ -237,6 +237,8 @@ const ICON = {
   books: 'M3 2.5h4.5V13H3zM8.5 2.5H13V13H8.5zM3 7.5h4.5M8.5 7.5H13',
   /* Two people: a tick inside a circle one person cannot close. */
   approvals: 'M8 1.5a6.5 6.5 0 106.5 6.5M5 8l2.5 2.5L14 4',
+  /* A clock turned back: what happened, not what is. */
+  history: 'M8 4v4l2.5 1.5M2.5 8a5.5 5.5 0 105.5-5.5A5.5 5.5 0 004 4.5M4 2v2.5h2.5',
   customers: 'M6 7a2 2 0 100-4 2 2 0 000 4zM2.5 13c0-2 1.6-3.5 3.5-3.5'
     + 'S9.5 11 9.5 13M11 6.5a1.5 1.5 0 100-3M11.5 13c0-1.3-.4-2.4-1-3',
   people: 'M6 7a2 2 0 100-4 2 2 0 000 4zM2.5 13c0-2 1.6-3.5 3.5-3.5'
@@ -261,6 +263,7 @@ const VIEWS = [
   { id: 'receiving', label: 'Receiving' },
   { id: 'stocktake', label: 'Stocktake' },
   { id: 'approvals', label: 'Waiting' },
+  { id: 'history',   label: 'What happened' },
   { sep: true },
   /* Who is in the business and what they can open. Built by
      platform.js rather than from markup in the page, which is why
@@ -349,6 +352,7 @@ function go(view) {
   if (view === 'receiving') wireReceiving();
   if (view === 'stocktake') wireStocktake();
   if (view === 'approvals') wireApprovals();
+  if (view === 'history') wireHistory();
   if (view === 'people' && window.LANDED_PLATFORM) {
     window.LANDED_PLATFORM.renderPeople();
   }
@@ -3633,4 +3637,155 @@ function railCount(view, n) {
   const badge = a.querySelector('.count');
   if (badge) badge.textContent = n > 0 ? String(n) : '';
   a.dataset.alarm = n > 0 ? '1' : '0';
+}
+
+/* ------------------------------------------------- what happened
+   Changes and sign-ins on one timeline.
+
+   The audit has existed since 0026 and had no screen: the endpoint
+   answered and nothing in the product asked it, so the only way to
+   read any of it was the drawer on one record at a time. An access
+   review does not work that way -- it asks what happened last
+   month, by whom, and a drawer per record cannot answer that at
+   all.
+
+   Grouped by day rather than listed flat. Forty rows with a
+   timestamp on each is a wall; the same forty under three dates is
+   a week somebody can read. */
+
+let historyWired = false;
+const histWhere = { subject: '', who: '' };
+
+function wireHistory() {
+  if (!$('hist-body')) return;
+  if (!historyWired) {
+    historyWired = true;
+    ['hist-subject', 'hist-who'].forEach((id) => {
+      const el2 = $(id);
+      if (!el2) return;
+      el2.addEventListener('change', () => {
+        histWhere.subject = $('hist-subject').value;
+        histWhere.who = $('hist-who').value;
+        loadHistory();
+      });
+    });
+  }
+  loadHistory();
+}
+
+async function loadHistory() {
+  const host = $('hist-body');
+  if (!host) return;
+  host.textContent = '';
+  host.append(el('p', 'loading', 'Reading…'));
+  const q = new URLSearchParams();
+  if (histWhere.subject) q.set('subject', histWhere.subject);
+  if (histWhere.who) q.set('who', histWhere.who);
+  let d;
+  try {
+    d = await askCount(`/api/what-happened?${q}`);
+  } catch (e) {
+    host.textContent = '';
+    host.append(empty('The history could not be read', e.message));
+    return;
+  }
+  fillPicker($('hist-subject'), d.subjects, 'Everything',
+    histWhere.subject);
+  fillPicker($('hist-who'), d.people, 'Anybody', histWhere.who);
+  const count = $('hist-count');
+  if (count) {
+    count.textContent = d.rows.length
+      ? `${d.changes} change${d.changes === 1 ? '' : 's'}, `
+        + `${d.sign_ins} sign-in${d.sign_ins === 1 ? '' : 's'}`
+        + (d.truncated ? ' (the most recent)' : '')
+      : '';
+  }
+  drawHistory(host, d.rows);
+}
+
+function fillPicker(sel, options, anyLabel, chosen) {
+  if (!sel) return;
+  /* Rebuilt only when the list has changed: redrawing it on every
+     load would close a dropdown somebody had open. */
+  const want = [''].concat(options || []).join('\u0000');
+  if (sel.dataset.have === want) { sel.value = chosen || ''; return; }
+  sel.dataset.have = want;
+  sel.textContent = '';
+  const any = el('option', '', anyLabel);
+  any.value = '';
+  sel.append(any);
+  (options || []).forEach((o) => {
+    const opt = el('option', '', said(o));
+    opt.value = o;
+    sel.append(opt);
+  });
+  sel.value = chosen || '';
+}
+
+function drawHistory(host, rows) {
+  host.textContent = '';
+  if (!rows.length) {
+    host.append(empty('Nothing yet',
+      'Changes to records that reach a decision, and sign-ins, show '
+      + 'up here as they happen.'));
+    return;
+  }
+  let day = null;
+  let table = null;
+  let body = null;
+  rows.forEach((r) => {
+    const on = (r.at || '').slice(0, 10);
+    if (on !== day) {
+      day = on;
+      host.append(el('h3', 'hist-day', plainDay(on)));
+      table = el('table', 'recv-table hist-table');
+      const thead = el('thead');
+      const hr = el('tr');
+      ['', 'Time', 'What', 'Which', 'Was', 'Became', 'Who']
+        .forEach((h) => hr.append(el('th', '', h)));
+      thead.append(hr);
+      table.append(thead);
+      body = el('tbody');
+      table.append(body);
+      host.append(table);
+    }
+    const access = r.sort === 'sign-in';
+    const tr = el('tr', access ? 'hist-access' : '');
+    const mark = el('td', 'hist-mark');
+    mark.append(el('span', `hist-dot hist-${r.sort}`, ''));
+    mark.title = access ? 'A sign-in' : 'A change';
+    tr.append(mark);
+    tr.append(el('td', 'hist-time', (r.at || '').slice(11, 16)));
+    /* A sign-in has no subject worth naming: the row already says
+       who, and "access signed in" reads as two words that got
+       stuck together, which is what it was. */
+    tr.append(el('td', '', access
+      ? said(r.field)
+      : `${said(r.subject)} ${said(r.field)}`.trim()));
+    tr.append(el('td', '', r.record || '—'));
+    tr.append(el('td', 'hist-was', access ? '—' : plainly(r.was)));
+    /* Under a heading that says "Became", a bare network address
+       reads as something a record changed into. */
+    tr.append(el('td', '', access
+      ? (r.became ? `from ${r.became}` : '—')
+      : plainly(r.became)));
+    tr.append(el('td', 'hist-who', r.who || '—'));
+    body.append(tr);
+  });
+}
+
+/* A date somebody reads rather than parses. Today and yesterday by
+   name, because "what happened this morning" is the commonest
+   question this screen is opened with. */
+function plainDay(iso) {
+  if (!iso) return '—';
+  const d = new Date(`${iso}T00:00:00`);
+  const now = new Date();
+  const same = (a, b) => a.toDateString() === b.toDateString();
+  if (same(d, now)) return 'Today';
+  const y = new Date(now);
+  y.setDate(y.getDate() - 1);
+  if (same(d, y)) return 'Yesterday';
+  return d.toLocaleDateString(GROUPING,
+    { weekday: 'long', day: 'numeric', month: 'long' });
 }

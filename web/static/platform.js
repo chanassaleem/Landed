@@ -2024,6 +2024,7 @@
     add('Receiving', 'receiving');
     add('Stocktake', 'stocktake');
     add('Waiting', 'approvals');
+    add('What happened', 'history');
 
     const bySection = {};
     listed.modules.forEach((m) => {

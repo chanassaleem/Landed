@@ -225,6 +225,33 @@
     <!-- Counting a branch. Like receiving, a view rather than a
          dialog: a shelf has a hundred lines on it and the work
          takes a morning, with the page open the whole time. -->
+    <!-- What happened: changes and sign-ins on one timeline.
+         The audit existed and had no screen at all -- the endpoint
+         answered and nothing in the product asked it, so the only
+         way to read it was the per-record drawer, one record at a
+         time. An access review does not work that way. -->
+    <section class="view" id="v-history">
+      <div class="wrap">
+        <div class="section">
+          <div class="section-head">
+            <h2>What happened</h2>
+            <p>Every change to a record that reaches a decision, and
+               every sign-in, newest first. Nobody can edit this and
+               nobody can delete from it &mdash; not an owner, and
+               not whoever is running the server.</p>
+          </div>
+          <div class="hist-filters">
+            <label for="hist-subject">About</label>
+            <select id="hist-subject"></select>
+            <label for="hist-who">By</label>
+            <select id="hist-who"></select>
+            <span id="hist-count" class="hist-count"></span>
+          </div>
+          <div id="hist-body"></div>
+        </div>
+      </div>
+    </section>
+
     <!-- Some things take two people. The queue is readable by
          everybody on purpose: a queue only its approvers can see is
          one where the person who raised the request cannot tell

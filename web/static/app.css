@@ -3399,3 +3399,170 @@ td.unsure.can-edit:hover {
   color: var(--text);
   max-width: 68ch;
 }
+
+/* ------------------------------------------- what happened
+   Changes and sign-ins on one timeline, grouped by day.
+
+   Forty rows each carrying a full timestamp is a wall; the same
+   forty under three date headings is a week somebody can read. So
+   the date goes in the heading and the row keeps the time. */
+
+.hist-filters {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.hist-filters label {
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+.hist-count {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.hist-day {
+  margin: 20px 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: .02em;
+  color: var(--text-3);
+}
+.hist-day:first-child { margin-top: 0; }
+
+.hist-table { font-variant-numeric: tabular-nums; }
+.hist-table td { vertical-align: top; }
+
+.hist-time,
+.hist-who {
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+/* The old value, quieter than the new one: the eye should land on
+   what it became. */
+.hist-was { color: var(--text-3); }
+
+.hist-mark { padding-right: 0; }
+
+/* Where the slack goes.
+   This borrows .recv-table, which is table-layout: fixed and sets
+   its own per-column percentages -- right for the receiving sheet,
+   whose columns are the same every time, and wrong here, where a
+   value is a word or a whole deleted row. Under fixed layout a
+   declared width is absolute rather than a hint, so a first pass
+   at this gave five columns 1% literally and the text of seven
+   columns piled up in three.
+
+   Auto layout instead, with the narrow columns told not to wrap
+   and the two values given the room. */
+.hist-table { table-layout: auto; }
+
+.hist-table th:nth-child(-n+4), .hist-table td:nth-child(-n+4),
+.hist-table th:last-child, .hist-table td:last-child {
+  width: auto;
+  white-space: nowrap;
+}
+
+.hist-table th:nth-child(5), .hist-table td:nth-child(5),
+.hist-table th:nth-child(6), .hist-table td:nth-child(6) {
+  /* A value can be long -- a deleted row is recorded whole -- so it
+     wraps rather than pushing the row off the screen. */
+  width: 32%;
+  /* break-word, not anywhere: a deleted row is recorded whole and
+     has to wrap somewhere, but `anywhere` also split "4000000"
+     across two lines as "40000" and "00", which is a different
+     number to anyone reading quickly. */
+  overflow-wrap: break-word;
+  white-space: normal;
+}
+
+.hist-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--rule);
+  /* Shape as well as colour, because the only difference between
+     these two rows is a 7px dot and colour alone is not a
+     distinction for everyone reading it. */
+  vertical-align: middle;
+}
+
+.hist-change  { background: var(--transit); }
+.hist-sign-in { background: transparent; border: 1.5px solid var(--idle); }
+
+/* A sign-in is context for the changes around it rather than a
+   thing to read on its own. */
+.hist-access td { color: var(--text-2); }
+
+@media (max-width: 720px) {
+  /* Three lines per entry, not a seven-column table folded into
+     two. A two-column grid gave each cell about 160px, which put
+     the labels on lines of their own and wrapped a credit limit
+     across two of them.
+
+     when · what · which
+     was → became
+     who
+  */
+  .hist-table thead { display: none; }
+  .hist-table, .hist-table tbody { display: block; width: auto; }
+
+  .hist-table tr {
+    display: block;
+    position: relative;
+    padding: 10px 0 11px 16px;
+    border-bottom: 1px solid var(--rule-2);
+  }
+
+  /* The dot moves out of the flow so the first line starts with
+     the time rather than with an empty cell. */
+  .hist-table td.hist-mark {
+    position: absolute;
+    left: 0;
+    top: 15px;
+    width: auto;
+    padding: 0;
+  }
+
+  .hist-table td {
+    display: inline;
+    width: auto;
+    padding: 0;
+    white-space: normal;
+  }
+
+  .hist-table td:nth-child(2) { margin-right: 6px; }
+  /* Non-breaking spaces around the separators. A plain space in
+     generated content collapses at the start of a line, so "signed
+     in · owner@seed.test" came out as "signed in ·owner@seed.test"
+     whenever the dot happened to wrap. */
+  .hist-table td:nth-child(4)::before {
+    content: '\00a0\00b7\00a0';
+    color: var(--text-3);
+  }
+
+  /* Line two. */
+  .hist-table td:nth-child(5) { display: block; margin-top: 2px; }
+  .hist-table td:nth-child(5)::before {
+    content: 'was ';
+    color: var(--text-3);
+  }
+  .hist-table td:nth-child(6)::before {
+    content: '\2192\00a0';
+    color: var(--text-3);
+  }
+
+  /* Line three. */
+  .hist-table td:last-child { display: block; margin-top: 2px; }
+
+  .hist-filters { gap: 6px; }
+  .hist-count { margin-left: 0; width: 100%; }
+}

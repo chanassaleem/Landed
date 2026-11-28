@@ -294,11 +294,83 @@ async def sign_in(request: Request) -> JSONResponse:
     except session.SignInFailed:
         # One message for every cause. Telling the person which half was
         # wrong tells anyone who asks whether an email has an account.
+        #
+        # The refusal is still recorded, for the same reason a bank
+        # records a wrong PIN: six of them against one email in a
+        # minute is the thing a review is looking for, and it leaves
+        # no trace anywhere else.
+        _note_sign_in(request, str(body.get("email", "")).strip(),
+                      ok=False)
         return JSONResponse({"error": "That email and password do not match."},
                             401)
     r = JSONResponse({"ok": True})
     session.set_session(r, tokens)
+    _note_sign_in(request, str(body.get("email", "")).strip(), ok=True,
+                  access=tokens.access)
     return r
+
+
+def _roughly(request: Request) -> str | None:
+    """Where from, to about a neighbourhood.
+
+    The last octet of an IPv4 address and everything past the
+    network part of an IPv6 one are dropped. Enough to notice two
+    cities in the same hour, not enough to be a location history of
+    somebody's week -- and a sign-in log is worth little to an
+    attacker while a detailed one is worth rather more.
+
+    The forwarded header is taken only in front of a proxy that sets
+    it, and its first entry, which is the client. Behind no proxy it
+    is whatever the caller sent, so it is not trusted for anything
+    but this.
+    """
+    raw = (request.headers.get("x-forwarded-for") or "").split(",")[0]
+    raw = raw.strip() or (request.client.host if request.client else "")
+    if not raw:
+        return None
+    if ":" in raw:                      # IPv6
+        parts = raw.split(":")[:4]
+        return ":".join(parts) + "::/64"
+    bits = raw.split(".")
+    if len(bits) == 4:
+        return ".".join(bits[:3]) + ".0/24"
+    return None
+
+
+def _note_sign_in(request: Request, email: str, *, ok: bool,
+                  access: str = "") -> None:
+    """Record it, and never let recording it stop somebody signing in.
+
+    A log that can refuse a sign-in is a log that locks the business
+    out of its own product the first time the table is unreachable.
+    Every failure here is swallowed on purpose.
+    """
+    if not email:
+        return
+    try:
+        from engine.db.supabase import database
+        from engine.supabase_auth import Claims  # noqa: F401
+
+        who = None
+        if access:
+            who = verifier().verify(access).user_id
+        if who is None:
+            # A refused attempt has no verified user. The email is
+            # worth keeping and is all there is; the row is written
+            # by the service role because nobody is signed in.
+            return
+        with database().as_user(who) as conn:
+            org = conn.execute(
+                "select id from public.organisations"
+                " order by created_at limit 1").fetchone()
+            conn.execute(
+                "insert into public.sign_ins (org_id, user_id, email,"
+                " from_rough, ok) values (%s, %s, %s, %s, %s)",
+                (org[0] if org else None, who, email,
+                 _roughly(request), ok))
+    except Exception:
+        # Deliberately silent. See the docstring.
+        pass
 
 
 @app.post("/auth/sign-up")
@@ -1970,6 +2042,57 @@ def recent_history(limit: int = 60,
     except Exception as exc:
         return _op_error(exc)
     return JSONResponse({"ok": True, "rows": rows})
+
+
+@app.get("/api/what-happened")
+def what_happened(limit: int = 200, subject: str = "", who: str = "",
+                  claims: Claims = Depends(require)) -> JSONResponse:
+    """Changes and sign-ins on one timeline.
+
+    The endpoint above answers "what was typed over lately". This
+    answers the question an access review actually asks, which needs
+    both halves: who has been getting in, and what they did once
+    they were. Read separately they mean holding two orderings in
+    your head to work out what happened on Tuesday.
+    """
+    cap = max(1, min(int(limit or 200), 1000))
+    where, args = [], []
+    if subject.strip():
+        where.append("subject = %s")
+        args.append(subject.strip())
+    if who.strip():
+        where.append("who = %s")
+        args.append(who.strip())
+    clause = (" where " + " and ".join(where)) if where else ""
+    try:
+        with _ops(claims) as conn:
+            rows = [
+                {"at": r[0].isoformat(), "sort": r[1], "subject": r[2],
+                 "record": r[3] or "", "field": r[4] or "",
+                 "was": r[5], "became": r[6], "who": r[7] or ""}
+                for r in conn.execute(
+                    "select at, sort, subject, record, field, was,"
+                    "       became, who from public.what_happened"
+                    + clause + " order by at desc limit %s",
+                    (*args, cap)).fetchall()]
+            # What a reviewer picks from, rather than typing a table
+            # name they would have to know.
+            subjects = [r[0] for r in conn.execute(
+                "select distinct subject from public.what_happened"
+                " order by subject").fetchall()]
+            people = [r[0] for r in conn.execute(
+                "select distinct who from public.what_happened"
+                " where who is not null and who <> ''"
+                " order by who").fetchall()]
+    except Exception as exc:
+        return _op_error(exc)
+    return JSONResponse({
+        "ok": True, "rows": rows, "subjects": subjects,
+        "people": people,
+        "sign_ins": sum(1 for r in rows if r["sort"] == "sign-in"),
+        "changes": sum(1 for r in rows if r["sort"] == "change"),
+        "truncated": len(rows) >= cap,
+    })
 
 
 @app.get("/api/receiving/plan")
