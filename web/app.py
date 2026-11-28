@@ -4116,10 +4116,22 @@ def read_invoices(limit: int = 120,
                 {"sku": r[0], "branch": r[1], "qty": float(r[2] or 0),
                  "when": r[3].isoformat() if r[3] else None,
                  "note": r[4] or "", "at_cost": float(r[5] or 0)}
+                # Limited, then priced. The view used to carry the
+                # cost and the planner re-ran the landed-cost
+                # aggregate once per unbilled sale: 9.8 seconds on a
+                # three-year book to show sixty rows. See 0037.
                 for r in conn.execute(
-                    "select sku, branch, qty, occurred_at, note, at_cost"
-                    "  from public.sold_not_invoiced"
-                    " order by occurred_at desc limit 60").fetchall()]
+                    "with recent as ("
+                    "  select item_id, sku, branch, qty, occurred_at,"
+                    "         note from public.sold_not_invoiced"
+                    "   order by occurred_at desc limit 60)"
+                    " select r.sku, r.branch, r.qty, r.occurred_at,"
+                    "        r.note,"
+                    "        r.qty * coalesce(c.avg_unit_cost, 0)"
+                    "   from recent r"
+                    "   left join public.item_cost c"
+                    "          on c.item_id = r.item_id"
+                    "  order by r.occurred_at desc").fetchall()]
     except Exception as exc:
         return _op_error(exc)
     priced = [r for r in rows if r["lines"] and not r["why_rough"]]

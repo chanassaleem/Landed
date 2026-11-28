@@ -11,3 +11,11 @@ dev = ["pytest>=8.0"]
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
+# `slow` is the timing pass: it builds a book two orders of
+# magnitude past the seed, which takes about a minute. It runs in
+# the suite by default, because a performance test nobody runs is a
+# performance test that does not exist -- `-m "not slow"` skips it
+# when somebody is iterating.
+markers = [
+  "slow: builds a real-sized book and times every screen against it",
+]

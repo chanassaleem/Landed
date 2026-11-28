@@ -1082,6 +1082,21 @@ def take_payment(run, customer: str, amount: float, *,
             problems.append(f"Line {n}: an allocation of nothing is not "
                             f"an allocation.")
             continue
+        # The invoice is held before its outstanding figure is read.
+        #
+        # Without this, two payments against the same invoice both
+        # read 100,000 outstanding, both found their 100,000
+        # allowable, and both wrote it: proven on a clean database,
+        # 200,000 allocated against a 100,000 invoice, with each
+        # transaction correct at the moment it looked. The ageing
+        # book then shows a credit that does not exist and somebody
+        # chases a customer who paid, or does not chase one who
+        # did not.
+        #
+        # Keyed on the invoice number rather than its id, because
+        # the id comes from the very read this is protecting.
+        run.execute("select pg_advisory_xact_lock(hashtext(%s))",
+                    (f"invoice:{org}:{no}",))
         inv = run.execute(
             "select s.id, s.outstanding from public.invoice_settlement s"
             " where s.org_id = %s and upper(s.invoice_no) = %s"

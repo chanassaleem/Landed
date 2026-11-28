@@ -639,10 +639,18 @@ def _sell(f) -> dict:
         {"sku": r[0], "branch": r[1], "qty": float(r[2] or 0),
          "when": r[3].isoformat() if r[3] else None,
          "note": r[4] or "", "at_cost": round(float(r[5] or 0), 2)}
+        # Limited, then priced. See 0037: the view carried the cost
+        # and the aggregate behind it ran once per unbilled sale.
         for r in f.conn.execute(
-            "select sku, branch, qty, occurred_at, note, at_cost"
-            "  from public.sold_not_invoiced"
-            " order by occurred_at desc limit 50").fetchall()
+            "with recent as ("
+            "  select item_id, sku, branch, qty, occurred_at, note"
+            "    from public.sold_not_invoiced"
+            "   order by occurred_at desc limit 50)"
+            " select r.sku, r.branch, r.qty, r.occurred_at, r.note,"
+            "        r.qty * coalesce(c.avg_unit_cost, 0)"
+            "   from recent r"
+            "   left join public.item_cost c on c.item_id = r.item_id"
+            "  order by r.occurred_at desc").fetchall()
     ]
     billed = sum(r["amount"] for r in rows)
     known = [r for r in rows if r["margin"] is not None]
