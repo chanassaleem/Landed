@@ -116,6 +116,37 @@
        for it. Each used to arrive only as a row in the import
        workbook, which is a workflow for the first load of history
        and not for a buyer who has just put the phone down. */
+    invoice: {
+      title: 'Raise an invoice',
+      blurb: 'What you sold, and the stock that left to satisfy it. '
+        + 'Each line takes its units off the shelf as it is written, '
+        + 'so the book and the shelf cannot drift apart \u2014 which '
+        + 'until now they could, in either direction.',
+      post: '/api/invoice',
+      fields: [
+        ['customer', 'Customer code', 'text', { req: true }],
+        ['branch', 'Shipped from', 'text', { req: true }],
+        ['invoice_no', 'Invoice number', 'text',
+          { hint: 'Leave blank and the next number in this year\u2019s '
+            + 'run is used.' }],
+        ['invoice_date', 'Dated', 'date',
+          { hint: 'Blank means today.' }],
+        ['due_date', 'Due', 'date',
+          { hint: 'Blank works it out from the customer\u2019s '
+            + 'payment terms.' }],
+        ['note', 'Note', 'text', {}],
+        ['lines', 'What you sold', 'lines', {
+          req: true,
+          hint: 'A price of zero is allowed and is recorded as what it '
+            + 'is \u2014 a free sample. A negative price is a credit '
+            + 'note, which is a return, not an invoice.',
+          columns: [['sku', 'Item code', 'text'],
+            ['qty', 'Quantity', 'number'],
+            ['unit_price', 'Price each', 'number'],
+            ['discount', 'Less', 'number']],
+        }],
+      ],
+    },
     order: {
       title: 'Raise a purchase order',
       blurb: 'What you have committed to buy. Ordering reads this to '
@@ -476,6 +507,10 @@
     /* Owed is where somebody is looking at what has not come in,
        so it is where they record it arriving. */
     money: ['payment'],
+    /* Sales is where somebody looks at what was sold and what it
+       earned, so it is where the invoice is raised -- and raising it
+       here is what takes the stock off the shelf. */
+    sell: ['invoice'],
     customers: ['customer', 'supplier', 'interaction'],
     people: ['employee'],
     intelligence: ['opportunity'],
@@ -540,6 +575,13 @@
         const tr = el('tr');
         (opt.columns || []).forEach(([key, text, kind]) => {
           const td = el('td');
+          /* So the sheet can size a code column and a quantity
+             column differently without counting columns. The widths
+             were nth-child percentages adding to 89%, which worked
+             for the three a purchase order has and left nothing for
+             the fourth an invoice needs -- the discount box came out
+             a character wide with "Remove" sitting on top of it. */
+          td.dataset.kind = kind === 'number' ? 'number' : 'text';
           const f = el('input');
           f.type = kind === 'number' ? 'number' : 'text';
           if (kind === 'number') f.step = 'any';

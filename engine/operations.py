@@ -16,7 +16,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 
 
 class NotAllowed(Exception):
@@ -1347,3 +1347,217 @@ def abandon_stocktake(run, reference: str, *, why: str = "") -> dict:
         " note = coalesce(nullif(%s, ''), note) where id = %s",
         ((why or "").strip(), take[0]))
     return {"reference": ref, "status": "abandoned"}
+
+
+def raise_invoice(run, customer: str, branch: str,
+                  lines: Sequence[Mapping], *,
+                  invoice_no: str = "", when: date | None = None,
+                  due: date | None = None, terms_days: int | None = None,
+                  note: str = "", client_ref: str | None = None) -> dict:
+    """An invoice, and the stock that left to satisfy it.
+
+    Before this, an invoice was a header with a total and a sale was a
+    row in the ledger, and nothing joined them. The book could say
+    four million invoiced while the shelf said nothing had left the
+    building, and both were internally consistent.
+
+    So a line is the sale. Each one writes a movement and carries its
+    id, inside one transaction: either the whole invoice lands with
+    its stock, or none of it does. An invoice that took the goods off
+    the shelf and then failed to save its header would be worse than
+    no invoice at all, because the stock would be gone with nothing
+    to show for it.
+    """
+    if not lines:
+        raise NotAllowed("An invoice needs at least one line.")
+
+    org = _org(run)
+    cust = run.execute(
+        "select id, coalesce(payment_terms_days, 30), name"
+        "  from public.customers"
+        " where org_id = %s and upper(code) = upper(%s)",
+        (org, customer)).fetchone()
+    if cust is None:
+        raise NotAllowed(f"No customer here has the code {customer}.")
+    customer_id, their_terms, _name = cust
+
+    # Idempotency before anything is written. A lost reply or a double
+    # press must not take the stock off the shelf twice, and the
+    # ledger's own (org_id, client_ref) index cannot help here because
+    # an invoice is several rows across three tables.
+    ref = (client_ref or "").strip()[:200] or None
+    if ref:
+        already = run.execute(
+            "select i.id, i.invoice_no, i.amount from public.invoices i"
+            "  join public.invoice_lines l on l.invoice_id = i.id"
+            " where i.org_id = %s and l.movement_id in ("
+            "   select id from public.stock_movement"
+            "    where org_id = %s and client_ref like %s)"
+            " limit 1", (org, org, f"{ref}:%")).fetchone()
+        if already:
+            return {"invoice_id": str(already[0]),
+                    "invoice_no": already[1],
+                    "amount": float(already[2]),
+                    "lines": 0, "recorded": False,
+                    "note": "already recorded"}
+
+    # Every line checked and resolved before any of it is written, so
+    # a bad third line does not leave the first two sold.
+    prepared, total = [], 0.0
+    for n, raw in enumerate(lines, start=1):
+        sku = str(raw.get("sku", "") or "").strip()
+        if not sku:
+            raise NotAllowed(f"Line {n} has no item.")
+        try:
+            qty = float(raw.get("qty"))
+        except (TypeError, ValueError):
+            raise NotAllowed(
+                f"Line {n}: the quantity is not a number.") from None
+        if qty <= 0:
+            raise NotAllowed(f"Line {n}: the quantity has to be more "
+                             f"than zero.")
+        price = raw.get("unit_price", raw.get("price"))
+        if price is None or price == "":
+            raise NotAllowed(
+                f"Line {n} ({sku}) has no price each. An invoice line "
+                f"with no price is a delivery note. Enter 0 if it is "
+                f"genuinely free.")
+        try:
+            price = float(price)
+        except (TypeError, ValueError):
+            raise NotAllowed(f"Line {n}: the price is not a number.") from None
+        if price < 0:
+            raise NotAllowed(
+                f"Line {n}: a negative price is a credit note, not an "
+                f"invoice. Record the return instead.")
+        try:
+            discount = float(raw.get("discount") or 0)
+        except (TypeError, ValueError):
+            raise NotAllowed(
+                f"Line {n}: the discount is not a number.") from None
+        if discount < 0:
+            raise NotAllowed(f"Line {n}: a discount cannot be negative.")
+        gross = qty * price
+        if discount > gross:
+            raise NotAllowed(
+                f"Line {n} ({sku}): the discount of {discount:,.0f} is "
+                f"more than the line is worth ({gross:,.0f}).")
+
+        at = str(raw.get("branch", "") or branch or "").strip()
+        if not at:
+            raise NotAllowed(f"Line {n} ({sku}) has no branch.")
+        item_id, location_id = _resolve(run, org, sku, at)
+        prepared.append({"sku": sku, "branch": at, "item_id": item_id,
+                         "location_id": location_id, "qty": qty,
+                         "price": price, "discount": discount,
+                         "note": str(raw.get("note", "") or "")})
+        total += gross - discount
+
+    # Locks before the checks, and in a stable order so two invoices
+    # covering the same two items cannot each hold what the other
+    # wants. Sorted by the ids rather than by the codes: the codes are
+    # what the caller typed and the ids are what is being locked.
+    for line in sorted(prepared, key=lambda x: (x["item_id"],
+                                                x["location_id"])):
+        _hold(run, org, line["item_id"], line["location_id"])
+
+    # Two lines for the same item at the same branch draw from one
+    # shelf, so the check is on the total and not line by line.
+    wanted: dict[tuple, float] = {}
+    for line in prepared:
+        key = (line["item_id"], line["location_id"])
+        wanted[key] = wanted.get(key, 0.0) + line["qty"]
+    for (item_id, location_id), qty in wanted.items():
+        on_hand = float(run.execute(
+            "select coalesce(sum(qty), 0) from public.stock_movement"
+            " where item_id = %s and location_id = %s",
+            (item_id, location_id)).fetchone()[0])
+        if on_hand < qty:
+            where = next(x for x in prepared
+                         if x["item_id"] == item_id
+                         and x["location_id"] == location_id)
+            raise NotAllowed(
+                f"There are only {on_hand:,.0f} of {where['sku']} on the "
+                f"shelf at {where['branch']}, and the invoice is for "
+                f"{qty:,.0f}. Record the receipt that is missing, or "
+                f"take the line down.")
+
+    issued = when or date.today()
+    if due is None:
+        days = terms_days if terms_days is not None else their_terms
+        due = issued + timedelta(days=int(days))
+
+    number = (invoice_no or "").strip()
+    if not number:
+        number = _next_invoice_no(run, org, issued)
+
+    clash = run.execute(
+        "select 1 from public.invoices where org_id = %s"
+        "   and invoice_no = %s", (org, number)).fetchone()
+    if clash:
+        # Checked rather than left to the unique index, so the person
+        # reads a sentence instead of `invoices_org_id_invoice_no_key`
+        # -- and so that a number somebody typed twice is told apart
+        # from a genuine database failure.
+        raise NotAllowed(
+            f"Invoice {number} is already in the book. Use another "
+            f"number, or leave it blank and one will be taken from "
+            f"this year's run.")
+
+    made = run.execute(
+        "insert into public.invoices (org_id, customer_id, location_id,"
+        " invoice_no, invoice_date, due_date, amount, note)"
+        " select %s, %s, l.id, %s, %s, %s, %s, %s from public.locations l"
+        "  where l.org_id = %s and upper(l.code) = upper(%s)"
+        " returning id",
+        (org, customer_id, number, issued, due, round(total, 2),
+         note or None, org, branch or prepared[0]["branch"])).fetchone()
+    if made is None:
+        raise NotAllowed(f"No branch here has the code {branch}.")
+    invoice_id = made[0]
+
+    for n, line in enumerate(prepared, start=1):
+        moved = run.execute(
+            "insert into public.stock_movement (org_id, item_id,"
+            " location_id, qty, reason, occurred_at, note, client_ref)"
+            " values (%s, %s, %s, %s, 'sale', %s, %s, %s) returning id",
+            (org, line["item_id"], line["location_id"], -line["qty"],
+             issued, line["note"] or f"invoice {number}",
+             f"{ref}:{n}" if ref else None)).fetchone()[0]
+        run.execute(
+            "insert into public.invoice_lines (org_id, invoice_id,"
+            " item_id, location_id, qty, unit_price, discount,"
+            " movement_id, note) values (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+            (org, invoice_id, line["item_id"], line["location_id"],
+             line["qty"], line["price"], line["discount"], moved,
+             line["note"] or None))
+
+    return {"invoice_id": str(invoice_id), "invoice_no": number,
+            "amount": round(total, 2), "lines": len(prepared),
+            "due": due.isoformat(), "recorded": True}
+
+
+def _next_invoice_no(run, org: str, issued: date) -> str:
+    """The next number in this year's run.
+
+    Counted from what is there rather than kept in a counter column,
+    because a counter and the rows it numbers are two places the truth
+    can live. The advisory lock is on the organisation and the year,
+    so two invoices raised in the same second do not both read the
+    same highest number -- which is how a book ends up with two
+    INV-2026-0041 and a unique index refusing the second at random.
+    """
+    prefix = f"INV-{issued.year}-"
+    run.execute("select pg_advisory_xact_lock(hashtext(%s))",
+                (f"invoice_no:{org}:{issued.year}",))
+    highest = run.execute(
+        "select invoice_no from public.invoices"
+        " where org_id = %s and invoice_no like %s"
+        " order by invoice_no desc limit 1",
+        (org, prefix + "%")).fetchone()
+    nxt = 1
+    if highest:
+        tail = highest[0][len(prefix):]
+        if tail.isdigit():
+            nxt = int(tail) + 1
+    return f"{prefix}{nxt:04d}"

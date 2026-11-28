@@ -3693,6 +3693,109 @@ async def correct_record(kind: str, code: str, request: Request,
                          "changed": sorted(values)})
 
 
+@app.post("/api/invoice")
+async def raise_an_invoice(request: Request,
+                           claims: Claims = Depends(require)) -> JSONResponse:
+    """An invoice, and the stock that left to satisfy it.
+
+    One transaction: either the whole invoice lands with its
+    movements, or none of it does. An invoice that took the goods off
+    the shelf and then failed to save its header would be worse than
+    no invoice, because the stock would be gone with nothing to show
+    for it.
+    """
+    from datetime import date as _d
+
+    from engine.operations import raise_invoice
+
+    b = await request.json()
+    lines = b.get("lines")
+    if not isinstance(lines, list):
+        lines = []
+
+    def day(key):
+        raw = str(b.get(key, "") or "").strip()
+        if not raw:
+            return None
+        try:
+            return _d.fromisoformat(raw)
+        except ValueError:
+            return None
+
+    try:
+        with _ops(claims) as conn:
+            out = raise_invoice(
+                conn, str(b.get("customer", "") or ""),
+                str(b.get("branch", "") or ""),
+                [x for x in lines if isinstance(x, dict)],
+                invoice_no=str(b.get("invoice_no", "") or ""),
+                when=day("invoice_date"), due=day("due_date"),
+                terms_days=b.get("terms_days"),
+                note=str(b.get("note", "") or ""),
+                client_ref=str(b.get("client_ref", "") or "")
+                .strip()[:200] or None)
+    except Exception as exc:
+        return _op_error(exc)
+    return JSONResponse({"ok": True, **out})
+
+
+@app.get("/api/invoices")
+def read_invoices(limit: int = 120,
+                  claims: Claims = Depends(require)) -> JSONResponse:
+    """Invoices with what they were worth and what they cost.
+
+    And, beside them, the stock that left with no invoice behind it
+    -- unbilled revenue, a sample or a consignment. Which of the
+    three is the business's question, but until the two halves were
+    joined it could not be asked at all.
+    """
+    cap = max(1, min(int(limit or 120), 500))
+    try:
+        with _ops(claims) as conn:
+            rows = [
+                {"invoice_no": r[0],
+                 "invoice_date": r[1].isoformat() if r[1] else None,
+                 "customer": r[2] or "",
+                 "invoiced": float(r[3] or 0), "lines": int(r[4] or 0),
+                 "revenue": float(r[5] or 0), "cost": float(r[6] or 0),
+                 "margin": float(r[7] or 0),
+                 # A share, not a percentage: every consumer of this
+                 # multiplies by a hundred to show it.
+                 "margin_share": (round(float(r[7]) / float(r[5]), 4)
+                                  if float(r[5] or 0) else None),
+                 "why_rough": r[8] or "",
+                 "paid": float(r[9] or 0),
+                 "open": round(float(r[3] or 0) - float(r[9] or 0), 2)}
+                for r in conn.execute(
+                    "select m.invoice_no, m.invoice_date,"
+                    "       coalesce(c.name, ''), m.invoiced, m.lines,"
+                    "       m.line_revenue, m.line_cost, m.margin,"
+                    "       m.why_rough, coalesce(i.amount_paid, 0)"
+                    "  from public.invoice_margin m"
+                    "  left join public.customers c"
+                    "         on c.id = m.customer_id"
+                    "  left join public.invoices i on i.id = m.invoice_id"
+                    " order by m.invoice_date desc, m.invoice_no desc"
+                    " limit %s", (cap,)).fetchall()]
+            loose = [
+                {"sku": r[0], "branch": r[1], "qty": float(r[2] or 0),
+                 "when": r[3].isoformat() if r[3] else None,
+                 "note": r[4] or "", "at_cost": float(r[5] or 0)}
+                for r in conn.execute(
+                    "select sku, branch, qty, occurred_at, note, at_cost"
+                    "  from public.sold_not_invoiced"
+                    " order by occurred_at desc limit 60").fetchall()]
+    except Exception as exc:
+        return _op_error(exc)
+    priced = [r for r in rows if r["lines"] and not r["why_rough"]]
+    return JSONResponse({
+        "ok": True, "rows": rows, "sold_not_invoiced": loose,
+        "margin_known": round(sum(r["margin"] for r in priced), 2),
+        "margin_rows": len(priced),
+        "unbilled_at_cost": round(sum(r["at_cost"] for r in loose), 2),
+    })
+
+
 @app.get("/api/export.xlsx")
 def export_workbook(claims: Claims = Depends(require)) -> Response:
     """This organisation's own data, in the shape the import reads.

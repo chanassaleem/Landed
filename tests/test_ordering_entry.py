@@ -474,7 +474,13 @@ def test_the_lines_table_stacks_on_a_narrow_screen():
         k += 1
     block = CSS[i:k]
     assert "display: block" in block
-    # The column widths are set with pseudo-classes, which out-specify
-    # a bare `td` in here -- so each one has to be named again.
-    for sel in ("td:first-child", "td:nth-child(2)", "td:nth-child(3)"):
+    # The column widths are set by kind and by a pseudo-class, and
+    # both out-specify a bare `td` in here -- so each has to be named
+    # again. They were nth-child positions, which covered the three a
+    # purchase order has and left the fourth an invoice needs at its
+    # 68px desktop width while the others went full width.
+    for sel in ("td[data-kind]", "td:last-child"):
         assert sel in block, f"{sel} keeps its desktop width on a phone"
+    assert "nth-child" not in block, (
+        "a width by position breaks on the next form with a column "
+        "more than this one")

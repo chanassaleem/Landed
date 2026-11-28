@@ -2890,15 +2890,27 @@ td.unsure.can-edit:hover {
   text-align: left;
 }
 
-.line-table td { padding: 0 6px 6px 0; vertical-align: top; }
+.line-table td { padding: 0 8px 6px 0; vertical-align: top; }
+.line-table th { padding-right: 8px; }
 /* The remove link needs room of its own: butted against the last
    input it reads as part of it. */
 .line-table td:last-child { padding-right: 0; width: 1%; padding-left: 4px; }
 /* The code is the widest thing on the line and the one that must not
-   clip; the two numbers need far less. */
-.line-table td:first-child { width: 45%; }
-.line-table td:nth-child(2),
-.line-table td:nth-child(3) { width: 22%; }
+   clip; the numbers need far less.
+
+   By kind rather than by position. These were nth-child percentages
+   adding to 89%, right for the three columns a purchase order has
+   and leaving nothing for the fourth an invoice needs -- the
+   discount box came out a character wide with "Remove" on top of
+   it. A text column now takes what is left and a number column
+   takes what a number needs, however many of each there are. */
+.line-table th[data-kind='number'],
+.line-table td[data-kind='number'] { width: 1%; }
+/* 9ch held five digits and clipped the sixth, which in this trade
+   is most prices. A lakh has to fit. */
+.line-table td[data-kind='number'] input { min-width: 11ch; }
+.line-table th[data-kind='text'],
+.line-table td[data-kind='text'] { width: auto; }
 
 .line-table input {
   width: 100%;
@@ -2916,9 +2928,10 @@ td.unsure.can-edit:hover {
   outline-offset: 1px;
 }
 
-/* Quantities and prices line up for comparison; a code does not. */
-.line-table td:nth-child(2) input,
-.line-table td:nth-child(3) input {
+/* Quantities and prices line up for comparison; a code does not.
+   By kind, so a fourth number column is treated like the other
+   three rather than like a code. */
+.line-table td[data-kind='number'] input {
   font-family: var(--mono);
   text-align: right;
 }
@@ -2930,10 +2943,12 @@ td.unsure.can-edit:hover {
    price in. Each line becomes its own small block instead. */
 @media (max-width: 560px) {
   .line-table, .line-table tbody, .line-table tr, .line-table td,
-  .line-table td:first-child, .line-table td:nth-child(2),
-  .line-table td:nth-child(3), .line-table td:last-child {
-    /* Each selector repeated, because the column widths above are
-       set with pseudo-classes and out-specify a bare `td` here. */
+  .line-table td[data-kind], .line-table td:last-child {
+    /* The attribute selector and the pseudo-class are both repeated,
+       because each out-specifies a bare `td` here and whichever is
+       left out keeps its desktop width -- which is how the discount
+       box stayed 68px wide on a phone while the three beside it
+       went full width. */
     display: block;
     width: auto;
   }
@@ -2943,8 +2958,10 @@ td.unsure.can-edit:hover {
     border-bottom: 1px solid var(--rule-2);
   }
   .line-table td { padding: 0 0 6px; }
-  .line-table td:nth-child(2) input,
-  .line-table td:nth-child(3) input { text-align: left; }
+  .line-table td[data-kind='number'] input {
+    text-align: left;
+    min-width: 0;
+  }
 }
 
 /* ------------------------------------------------- the receiving page

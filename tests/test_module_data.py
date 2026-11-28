@@ -692,15 +692,29 @@ def test_customers_warns_before_the_next_order_not_after(facts):
     assert hosp["last_contact"] is not None
 
 
-def test_sell_does_not_invent_a_margin(facts):
-    """Margin needs the cost of what went out, and invoice lines do not
-    exist yet. A figure apportioned across whatever sold that month
-    would be plausible, baseless, and the number people would price
-    from."""
+def test_sell_leaves_a_margin_blank_rather_than_inventing_one(facts):
+    """Margin needs the cost of what went out on the invoice.
+
+    This used to assert that the column was absent, because invoice
+    lines did not exist and a figure apportioned across whatever sold
+    that month would have been plausible, baseless, and the number
+    people price from. Lines exist now, so the column is there and
+    the rule has moved rather than gone: an invoice without lines
+    carries None, not a number and not a zero. Zero margin and
+    unknown margin are different facts.
+    """
     data = run_module(facts, "sell")
     assert data["totals"]["invoices"] == 3
-    assert "margin" not in str(data["rows"][0].keys())
-    assert data["note"]
+    for row in data["rows"]:
+        assert row["lines"] == 0, "the fixture has headers only"
+        assert row["margin"] is None
+        assert row["cost"] is None
+        assert row["margin_share"] is None
+        assert "no lines" in row["why_rough"]
+    assert data["totals"]["margin"] is None, (
+        "a total of zero reads as 'you made nothing', which is a "
+        "different claim from 'nobody recorded what it cost'")
+    assert "No invoice here has lines" in data["note"]
 
 
 def run_module(facts, module_id):

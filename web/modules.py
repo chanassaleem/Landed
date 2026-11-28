@@ -168,8 +168,9 @@ def _stock(f) -> dict:
         price, cost = row["list_price"], row.get("unit_cost")
         row["margin"] = (round(price - cost, 2)
                          if price is not None and cost else None)
-        row["margin_pct"] = (round((price - cost) / price, 4)
-                             if price and cost and price > 0 else None)
+        row["margin_share"] = (round((price - cost) / price, 4)
+                               if price and cost and price > 0
+                               else None)
         row["line_margin"] = (round((price - cost) * row["on_hand"], 2)
                               if price is not None and cost else None)
     return {
@@ -582,12 +583,18 @@ def _money(f) -> dict:
 def _sell(f) -> dict:
     """Invoices raised, and what was kept on them.
 
-    Margin is left out rather than estimated. It needs the cost of what
-    went out on the invoice, and invoice lines do not exist yet -- an
-    invoice here is a header with an amount. A margin column filled by
-    apportioning the total across whatever was sold that month would be
-    a plausible number with nothing behind it, and this is the figure
-    people would make pricing decisions on.
+    Margin used to be left out of this screen entirely, and the note
+    said why: it needs the cost of what went out on the invoice, and
+    invoice lines did not exist -- an invoice was a header with an
+    amount. Apportioning the total across whatever sold that month
+    would have been a plausible number with nothing behind it, and
+    this is the figure people make pricing decisions on.
+
+    Lines exist now, so margin is shown for the invoices that have
+    them and left blank for the ones that do not, with the reason on
+    the row. A blank that says why beats a number that is wrong, and
+    both beat a screen that quietly omits the column everybody came
+    for.
     """
     rows = [
         {
@@ -599,26 +606,81 @@ def _sell(f) -> dict:
             "outstanding": round(float(r[4] or 0) - float(r[5] or 0), 2),
             "currency": r[6],
             "id": str(r[7]),
+            "lines": int(r[8] or 0),
+            # None rather than zero where it is not known. Zero margin
+            # and unknown margin are different facts, and a column
+            # that shows 0 for both teaches people to ignore it.
+            "cost": round(float(r[9]), 2) if r[8] and not r[11] else None,
+            "margin": round(float(r[10]), 2) if r[8] and not r[11] else None,
+            # A share, not a percentage. The screen's pct formatter
+            # multiplies by a hundred, so a 93.2 sent from here was
+            # drawn as 9320.0% -- a number so wrong it reads as a
+            # broken screen rather than a good margin.
+            "margin_share": (round(float(r[10]) / float(r[4]), 4)
+                             if r[8] and not r[11] and float(r[4] or 0)
+                             else None),
+            "why_rough": r[11] or "",
         }
         for r in f.conn.execute(
             "select i.invoice_no, c.name, i.invoice_date, i.due_date,"
-            "       i.amount, i.amount_paid, i.currency, i.id"
+            "       i.amount, i.amount_paid, i.currency, i.id,"
+            "       m.lines, m.line_cost, m.margin, m.why_rough"
             "  from public.invoices i"
             "  join public.customers c on c.id = i.customer_id"
+            "  left join public.invoice_margin m on m.invoice_id = i.id"
             " order by i.invoice_date desc"
         ).fetchall()
     ]
+    # Stock that left with no invoice behind it: unbilled revenue, a
+    # sample or a consignment. Which of the three is the business's
+    # question, but it could not be asked before the two halves were
+    # joined.
+    loose = [
+        {"sku": r[0], "branch": r[1], "qty": float(r[2] or 0),
+         "when": r[3].isoformat() if r[3] else None,
+         "note": r[4] or "", "at_cost": round(float(r[5] or 0), 2)}
+        for r in f.conn.execute(
+            "select sku, branch, qty, occurred_at, note, at_cost"
+            "  from public.sold_not_invoiced"
+            " order by occurred_at desc limit 50").fetchall()
+    ]
     billed = sum(r["amount"] for r in rows)
+    known = [r for r in rows if r["margin"] is not None]
+    without = sum(1 for r in rows if not r["lines"])
+
+    if not rows:
+        note = ""
+    elif not known:
+        note = ("No invoice here has lines, so none of them can carry a "
+                "margin. Raise one from this screen and the cost side "
+                "comes with it. Nothing is estimated.")
+    elif without:
+        note = (f"Margin is shown for the {len(known)} invoice"
+                f"{'' if len(known) == 1 else 's'} raised with lines. "
+                f"{without} came in as a total with no detail, so what "
+                f"they cost to supply is not recorded and the column is "
+                f"blank rather than guessed.")
+    else:
+        note = ("Margin is against true landed cost, not the invoice "
+                "price. Nothing is estimated.")
+    if loose:
+        note += (f" {len(loose)} movement"
+                 f"{'' if len(loose) == 1 else 's'} left the shelf as a "
+                 f"sale with no invoice behind it.")
+
     return {
         "rows": rows,
+        "sold_not_invoiced": loose,
         "totals": {
             "billed": round(billed, 2),
             "collected": round(sum(r["amount_paid"] for r in rows), 2),
             "outstanding": round(sum(r["outstanding"] for r in rows), 2),
             "invoices": len(rows),
+            "margin": round(sum(r["margin"] for r in known), 2)
+            if known else None,
+            "unbilled_at_cost": round(sum(r["at_cost"] for r in loose), 2),
         },
-        "note": "Margin per invoice needs invoice lines, which are not "
-                "recorded yet. Nothing here is estimated.",
+        "note": note,
     }
 
 

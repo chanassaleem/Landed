@@ -107,7 +107,7 @@
          the row would make the mark mean nothing. */
       mark: (row, col) => {
         if (!row.cost_provisional) return null;
-        if (!['unit_cost', 'margin', 'margin_pct'].includes(col.key)) {
+        if (!['unit_cost', 'margin', 'margin_share'].includes(col.key)) {
           return null;
         }
         const of = row.cost_provisional_of, n = row.cost_receipts;
@@ -137,7 +137,7 @@
         ['unit_cost', 'Landed each', 'money'],
         ['list_price', 'Sells for', 'money'],
         ['margin', 'Margin each', 'money'],
-        ['margin_pct', 'Margin', 'pct'],
+        ['margin_share', 'Margin', 'pct'],
         ['stock_value', 'Value at cost', 'money'],
         ['line_margin', 'Margin held', 'money'],
         ['fits', 'Used on', 'text'],
@@ -421,6 +421,18 @@
         { id: 'part', label: 'Part paid',
           blurb: 'Something came in and something did not.',
           keep: (r) => r.amount_paid > 0 && r.outstanding > 0 },
+        /* The question this screen exists for, now that it can be
+           answered: which lines pay for themselves once freight,
+           duty and clearing are in. */
+        { id: 'thin', label: 'Earning little',
+          blurb: 'Under a fifth kept, once landed cost is in. Only '
+            + 'the invoices whose cost side is actually recorded.',
+          keep: (r) => r.margin_share !== null
+            && r.margin_share !== undefined && r.margin_share < 0.2 },
+        { id: 'noc', label: 'No cost known',
+          blurb: 'Raised as a total with no detail, so what they '
+            + 'cost to supply is not recorded.',
+          keep: (r) => !r.lines },
       ],
       cols: [
         ['invoice_no', 'Invoice', 'text'],
@@ -428,16 +440,36 @@
         ['invoice_date', 'Raised', 'date'],
         ['due_date', 'Due', 'date'],
         ['amount', 'Amount', 'money'],
+        /* Blank, not zero, where the cost side is missing. Zero
+           margin and unknown margin are different facts, and a
+           column showing 0 for both teaches people to ignore it --
+           so why_rough rides alongside and says which. */
+        ['cost', 'Cost to land', 'money'],
+        ['margin', 'Kept', 'money'],
+        ['margin_share', 'Kept %', 'pct'],
+        ['why_rough', 'Why no margin', 'text'],
         ['amount_paid', 'Paid', 'money'],
         ['outstanding', 'Open', 'money'],
       ],
       tiles: [
         ['billed', 'Billed', 'money'],
+        ['margin', 'Kept', 'money'],
         ['collected', 'Collected', 'money'],
         ['outstanding', 'Still open', 'money'],
         ['invoices', 'Invoices', 'num'],
       ],
       notes: ['note'],
+      panels: [
+        { key: 'sold_not_invoiced',
+          title: 'Left the shelf with no invoice',
+          blurb: 'Unbilled revenue, a sample or a consignment. '
+            + 'Which of the three is your question \u2014 but until '
+            + 'an invoice carried its stock, it could not be asked.',
+          kind: 'list',
+          cols: [['sku', 'Item', 'text'], ['branch', 'Branch', 'text'],
+            ['qty', 'Quantity', 'qty'], ['when', 'When', 'date'],
+            ['at_cost', 'At cost', 'money'], ['note', 'Note', 'text']] },
+      ],
     },
     customers: {
       /* A customer row opens, the way a stock line does: the grid
@@ -1275,7 +1307,13 @@
     });
     if (any) body.append(tiles);
 
-    /* Exceptions, before the table they are exceptions to.
+    /* Exceptions, before the table they are exceptions to -- and
+     * plain lists after it.
+     *
+     * Every panel used to go first, which is right for something to
+     * deal with and wrong for a footnote. Five movements that left
+     * the shelf with no invoice pushed the invoices themselves below
+     * the fold on the one screen whose job is the invoices.
      *
      * A module that finds something wrong has, until now, had two
      * ways to say so: a total that looks odd, and a sentence in a
@@ -1290,6 +1328,7 @@
      * marked `expected` are shown quietly: a shipment still at sea
      * has no received lines yet, and flagging that as though somebody
      * forgot something trains people to ignore the flags. */
+    const after = [];
     (spec.panels || []).forEach((pan) => {
       const found = data[pan.key] || [];
       if (!found.length) return;
@@ -1384,7 +1423,8 @@
           + 'normal state of a shipment still on its way; the charges '
           + 'divide across the goods once they are received.', 'quiet'));
       }
-      body.append(wrap);
+      if (pan.kind === 'list') after.push(wrap);
+      else body.append(wrap);
     });
 
     const rows = data[spec.key || 'rows'] || [];
@@ -1458,6 +1498,9 @@
       panel.append(plainTable(spec, rows));
       body.append(panel);
     }
+
+    /* The plain lists, after the thing they sit beside. */
+    after.forEach((wrap) => body.append(wrap));
 
     if (data.breakdown && data.breakdown.length) {
       const sec2 = el('div', 'section');

@@ -192,7 +192,7 @@ def test_the_stock_screen_marks_every_figure_built_on_a_provisional_cost():
     i = js.index("    stock: {")
     block = js[i:js.index("cols: [", i)]
     assert "mark:" in block, "the stock module no longer marks anything"
-    for col in ("unit_cost", "margin", "margin_pct"):
+    for col in ("unit_cost", "margin", "margin_share"):
         assert f"'{col}'" in block, f"{col} is no longer marked"
 
 
