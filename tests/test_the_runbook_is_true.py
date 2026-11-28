@@ -143,3 +143,37 @@ def two_health(monkeypatch):
     monkeypatch.setattr(sup, "database", lambda: Service(DSN, "x@y.z"))
     monkeypatch.setenv("LANDED_ENV", "dev")
     return TestClient(webapp.app)
+
+
+def test_the_accounting_decision_is_written_down_and_bounded():
+    """An "only if" on a review list is answered by deciding, and a
+    decision nobody wrote down gets re-litigated one field at a
+    time until it has been reversed by accident.
+
+    The test is not about the prose. It is that the document names
+    the line in both directions -- what stays and what does not --
+    because a decision that only says no is one somebody argues
+    with, and a decision that only says no to a list is one that
+    gets worked around with the next item not on it.
+    """
+    doc = (ROOT / "docs" / "WHY-NOT-ACCOUNTING.md").read_text()
+    assert "Where the line is" in doc
+    for stays in ("reconciliations", "chart of accounts", "export"):
+        assert stays in doc, stays
+    for does_not in ("journals", "Period close", "Tax",
+                     "statutory"):
+        assert does_not.lower() in doc.lower(), does_not
+    assert "the condition in the review is met" in doc, (
+        "it reads as a permanent no rather than a decision with a "
+        "condition on it")
+
+
+def test_books_is_still_a_reconciliation_rather_than_a_ledger():
+    """The decision above, as code. Books reconciles; it does not
+    offer to post. A journal endpoint appearing is the moment that
+    document stopped being true."""
+    src = (ROOT / "web" / "app.py").read_text()
+    for route in ("/api/journal", "/api/posting", "/api/period/close"):
+        assert f'"{route}' not in src, (
+            f"{route} exists, and docs/WHY-NOT-ACCOUNTING.md says "
+            f"it does not")
