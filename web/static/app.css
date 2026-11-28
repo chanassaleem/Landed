@@ -3156,3 +3156,25 @@ td.unsure.can-edit:hover {
 
 /* The list of counts is the same table with fewer inputs in it. */
 .st-list td { vertical-align: middle; }
+
+/* Searching the rows on screen. Sits with the views it narrows,
+   before the display controls, because it is about which rows and
+   they are about how the rows look. */
+.grid-find {
+  padding: 5px 10px;
+  min-width: 170px;
+  max-width: 240px;
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: var(--r);
+}
+
+.grid-find::placeholder { color: var(--text-3); }
+
+.grid-find:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}

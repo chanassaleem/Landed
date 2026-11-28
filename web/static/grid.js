@@ -146,6 +146,12 @@
       return out.filter((c) => !state.hidden.includes(c.key));
     };
 
+    /* What is typed in the search box. Held here rather than in
+       `state`, because `state` is what gets saved. */
+    let looking = '';
+    let total = 0;
+    let found = 0;
+
     const root = el('div', 'grid');
     const bar = el('div', 'grid-bar');
     const panel = el('div', 'panel grid-panel');
@@ -155,6 +161,23 @@
     const draw = () => {
       panel.textContent = '';
       panel.append(table());
+      /* An empty table with no explanation reads as a screen with no
+         data on it. Said whenever a search is narrowing, including
+         when it narrows to nothing -- especially then. */
+      if ((looking || '').trim()) {
+        /* Its own class, not .grid-note: that one is the "you can
+           type into this column" hint, and two different sentences
+           under one name is two things nobody can style or find
+           apart. */
+        const note = el('p', 'grid-note grid-found');
+        note.textContent = found === total
+          ? `All ${total} match \u201c${looking.trim()}\u201d.`
+          : found
+            ? `${found} of ${total} match \u201c${looking.trim()}\u201d.`
+            : `Nothing here matches \u201c${looking.trim()}\u201d. `
+              + `There are ${total} rows on this view.`;
+        panel.append(note);
+      }
       const say = sayEditable();
       if (say) panel.append(say);
     };
@@ -218,6 +241,27 @@
       bar.append(chips);
     }
 
+    /* Searching the rows on screen.
+     *
+     * Deliberately not remembered. A filter that survives a visit is
+     * one somebody forgets is on, and the next time they open the
+     * screen half their stock is missing and the screen is what gets
+     * reported as broken. The views beside it are remembered because
+     * they are named and visible; a typed word is neither.
+     */
+    const find = el('input', 'grid-find');
+    find.type = 'search';
+    find.placeholder = 'Search these rows';
+    find.setAttribute('aria-label', 'Search the rows on this screen');
+    let typing = null;
+    find.addEventListener('input', () => {
+      clearTimeout(typing);
+      /* Debounced: draw() rebuilds the whole table, and on a
+         thousand-row stock list doing that per keystroke is felt. */
+      typing = setTimeout(() => { looking = find.value; draw(); }, 140);
+    });
+    bar.append(find);
+
     bar.append(el('span', 'grow'));
 
     const display = el('select', 'picker');
@@ -235,6 +279,70 @@
       panel.dataset.display = state.display;
     });
     bar.append(display);
+
+    /* What is on screen, as a file.
+     *
+     * The whole-business export already exists and is a different
+     * thing: it is every table, for a backup or an accountant. This
+     * is the view in front of somebody -- their columns, their
+     * filter, their sort -- which is what they mean when they say
+     * they want to send this to a colleague.
+     *
+     * Built in the browser from the rows already there rather than
+     * asked of the server, because asking would return the whole
+     * module again and then have to be narrowed a second time, by
+     * code that would have to agree with this one.
+     */
+    const save_ = el('button', 'grid-btn', 'Download');
+    save_.type = 'button';
+    save_.title = 'The rows and columns on screen, as a CSV';
+    save_.addEventListener('click', () => {
+      const shown = ordered();
+      const keep = (views.find((v) => v.id === state.view) || {}).keep;
+      let body = keep ? rows.filter(keep) : rows;
+      body = matching(body);
+      if (state.sort && byKey[state.sort.key]) body = sorted(body);
+
+      /* A leading =, +, - or @ is read as a formula by every
+         spreadsheet that opens this. An item described as "-5mm
+         probe" becomes an error cell at best. Prefixed with a
+         quote, which spreadsheets strip on display. */
+      const cell = (v) => {
+        let t = v === null || v === undefined ? '' : String(v);
+        if (/^[=+\-@]/.test(t)) t = `'${t}`;
+        return `"${t.replace(/"/g, '""')}"`;
+      };
+      const lines = [shown.map((c) => cell(c.label)).join(',')];
+      body.forEach((r) => {
+        lines.push(shown.map((c) => cell(
+          /* Numbers raw, words as they read.
+             "1.29cr" is for a screen and useless in a column
+             somebody wants to total, so a number goes out as the
+             number. But "EXCESS" means nothing to anybody outside
+             this system -- the screen says "standing still" and so
+             should the file. */
+          numeric.has(c.fmt) ? r[c.key]
+            : (fmt[c.fmt] || fmt.text)(r[c.key]))).join(','));
+      });
+
+      const blob = new Blob(['\ufeff' + lines.join('\r\n')],
+        { type: 'text/csv;charset=utf-8' });
+      const a = el('a');
+      a.href = URL.createObjectURL(blob);
+      /* The local date, not toISOString's UTC one. A file
+         downloaded on Sunday morning in Karachi should not be named
+         for Saturday. */
+      const d = new Date();
+      const stamp = [d.getFullYear(),
+        String(d.getMonth() + 1).padStart(2, '0'),
+        String(d.getDate()).padStart(2, '0')].join('-');
+      a.download = `${key}-${stamp}.csv`;
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    });
+    bar.append(save_);
 
     const pick = el('button', 'grid-btn', 'Columns');
     pick.type = 'button';
@@ -349,10 +457,38 @@
 
     /* -------------------------------------------------------- the table */
 
+    /* Rows matching what was typed in the search box.
+     *
+     * Across the columns on show, not every column on the record: a
+     * search that matches something invisible returns rows for no
+     * reason the person can see, which reads as a broken filter.
+     *
+     * Every word has to match somewhere, and not necessarily in the
+     * same column -- "rgt khi" finds the Karachi lines of RGT-100,
+     * which is how people actually search. Matching the whole phrase
+     * in one field would find nothing, because no field holds both.
+     */
+    function matching(body) {
+      const term = (looking || '').trim().toLowerCase();
+      if (!term) return body;
+      const words = term.split(/\s+/);
+      const shown = ordered();
+      return body.filter((r) => {
+        const hay = shown
+          .map((c) => (fmt[c.fmt] || fmt.text)(r[c.key]))
+          .join(' ')
+          .toLowerCase();
+        return words.every((w) => hay.includes(w));
+      });
+    }
+
     function table() {
       const shown = ordered();
       const keep = (views.find((v) => v.id === state.view) || {}).keep;
       let body = keep ? rows.filter(keep) : rows;
+      total = body.length;
+      body = matching(body);
+      found = body.length;
       if (state.sort && byKey[state.sort.key]) body = sorted(body);
 
       const t = el('table', 'grid-table');
