@@ -8,6 +8,56 @@ dependencies = []
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
 
+[tool.ruff]
+# Match the style already used across the codebase.
+line-length = 95
+target-version = "py310"
+
+[tool.ruff.lint]
+select = [
+  "E",      # pycodestyle errors
+  "W",      # pycodestyle warnings
+  "F",      # pyflakes
+  "I",      # isort
+  "B",      # flake8-bugbear
+  "SIM",    # flake8-simplify
+  "UP",     # pyupgrade
+  "RUF",    # ruff-specific
+]
+ignore = [
+  "E501",   # line length handled by formatter, not linter
+  "E402",   # imports after code -- conftest and app.py patterns
+  "E741",   # ambiguous variable name -- l/n/p are fine in math code
+  "B008",   # Depends() in function arguments is FastAPI convention
+  "SIM108", # ternary -- the codebase prefers explicit if/else
+  "SIM117", # nested with -- the split is intentional for clarity
+  "UP006",  # List[] -> list[] -- keep for 3.10 compat readability
+  "UP007",  # X | Y union syntax -- keep Optional[] for 3.10 compat
+  "UP035",  # deprecated typing imports -- keep for 3.10 compat
+  "UP045",  # Optional -> X | None -- keep for 3.10 compat
+  "F811",   # redefined -- test files redefine fixtures intentionally
+  "RUF015", # unnecessary iterable allocation -- readability preference
+  "RUF059", # unused unpacked variable -- _ convention handled by tests
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = [
+  "B007",   # unused loop variable -- test patterns
+  "B017",   # assert raises bare Exception -- test simplicity
+  "B905",   # zip strict -- not critical in tests
+]
+"tools/*" = [
+  "B905",   # zip strict -- scripts
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["engine", "web"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+line-ending = "lf"
+
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]

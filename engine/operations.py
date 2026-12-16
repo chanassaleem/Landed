@@ -96,7 +96,9 @@ def _hold(run, org, item_id, location_id) -> None:
 
 def record(run, sku: str, branch: str, kind: str, qty: float,
            unit_cost: float | None = None, when: date | None = None,
-           note: str = "", client_ref: str | None = None) -> dict:
+           note: str = "", client_ref: str | None = None,
+           batch_number: str | None = None,
+           expiry_date: date | None = None) -> dict:
     """One movement, one row.
 
     `qty` is always given as a positive number and the sign comes from
@@ -183,8 +185,9 @@ def record(run, sku: str, branch: str, kind: str, qty: float,
     ref = client_ref or str(uuid.uuid4())
     done = run.execute(
         "insert into public.stock_movement (org_id, item_id, location_id, "
-        "qty, unit_cost, reason, occurred_at, note, client_ref) "
-        "values (%s, %s, %s, %s, %s, %s, %s, %s, %s) "
+        "qty, unit_cost, reason, occurred_at, note, client_ref, "
+        "batch_number, expiry_date) "
+        "values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
         # The predicate is repeated because the index is partial;
         # without it Postgres cannot match the conflict target.
         "on conflict (org_id, client_ref) where client_ref is not null "
@@ -194,7 +197,8 @@ def record(run, sku: str, branch: str, kind: str, qty: float,
          # `and unit_cost` would have written a stated zero as null,
          # which is the same silence this refuses above.
          unit_cost if wants_cost else None,
-         kind, when or date.today(), note or None, ref)).fetchone()
+         kind, when or date.today(), note or None, ref,
+         batch_number or None, expiry_date)).fetchone()
     return {"sku": sku, "branch": branch, "reason": kind, "qty": sign * qty,
             "recorded": done is not None}
 

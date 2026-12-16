@@ -38,6 +38,7 @@ DIST = {
     "dateutil": "python-dateutil",
     "yaml": "pyyaml",
     "multipart": "python-multipart",
+    "starlette": "fastapi",          # bundled with FastAPI
 }
 
 

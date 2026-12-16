@@ -24,6 +24,9 @@ def client(monkeypatch):
     monkeypatch.setenv("SUPABASE_ANON_KEY", "anon-key")
     webapp._auth = None
     webapp._verifier = None
+    from web.ratelimit import api_limiter, auth_limiter
+    api_limiter.reset()
+    auth_limiter.reset()
     yield TestClient(webapp.app)
     webapp._auth = None
     webapp._verifier = None
